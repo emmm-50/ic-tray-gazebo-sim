@@ -9,11 +9,14 @@ ROOT = Path(__file__).resolve().parent.parent
 ARM_MOUNT = tuple(json.loads((ROOT / 'ic_tray_sim/ic_tray_sim/mount.json').read_text()))
 
 
-def write_world(output_path):
+def write_world(output_path, initial_pose=None):
     world_tree = ET.parse(ROOT / "artifacts/asset_sourcing/layout/slam/slam_workcell.sdf")
     world = world_tree.getroot().find("world")
     world.set("name", "ic_tray_mobile_workcell")
     robot = ET.parse(Path(__file__).with_name("amr.sdf")).getroot().find("model")
+    if initial_pose is not None:
+        x, y, yaw = initial_pose
+        robot.find("pose").text = f"{x} {y} 0 0 0 {yaw}"
     arm = world.find("model[@name='prrr_mounted_static_visual']/link")
     base = robot.find("link[@name='base_link']")
     # Place arm visuals using the shared chassis-to-arm mounting offset.

@@ -8,7 +8,7 @@ import math
 import time
 from pathlib import Path
 
-from layout_geometry import DEFAULT_AMR, DEFAULT_B1_CONFIG, amr_start, b1_dock, boxes as layout_boxes, load_b1_dock, parse_sdf, pose as sdf_pose
+from layout_geometry import DEFAULT_AMR, DEFAULT_B1_CONFIG, amr_start, b1_dock, load_b1_dock, navigation_boxes as boxes, parse_sdf, pose as sdf_pose
 from dock_tolerance import tolerance_from_config, dock_error, dock_center, within_tolerance
 
 ROBOT_HALF_LENGTH = 0.37
@@ -23,15 +23,6 @@ def wrap(a):
 def compose(a, b):
     c, s = (math.cos(a[2]), math.sin(a[2]))
     return (a[0] + c * b[0] - s * b[1], a[1] + s * b[0] + c * b[1], wrap(a[2] + b[2]))
-
-def boxes(sdf):
-    allowed = {'warehouse_perimeter', 'fixed_island', 'west_landmark_cabinet', 'rack_riser', 'ic_tray_rack_metal', 'conveyor_risers'}
-    result = [(x, y, wrap(yaw), sx / 2, sy / 2, name)
-              for x, y, _, yaw, (sx, sy, _), name in layout_boxes(sdf, allowed)]
-    result.append((-2.91, -1.2, math.pi / 2, 0.35, 0.09, 'conveyor'))
-    if not result:
-        raise ValueError('no reference obstacles found in SDF')
-    return result
 
 def overlaps(a, b):
     ax, ay, aa, ahx, ahy = a
@@ -172,11 +163,15 @@ def plan_route(obstacles, dock=None, start_xy=A_APPROACH_XY):
     return route
 
 
+def dock_approach(dock, approach_distance):
+    x, y, yaw = dock
+    return (x - approach_distance * math.cos(yaw), y - approach_distance * math.sin(yaw), yaw)
+
+
 def plan_dock_route(obstacles, dock, approach_distance):
     if not approach_distance:
         return plan_route(obstacles, dock)
-    x, y, yaw = dock
-    approach = (x - approach_distance * math.cos(yaw), y - approach_distance * math.sin(yaw), yaw)
+    approach = dock_approach(dock, approach_distance)
     if not redock_path_clear(obstacles, approach, dock):
         raise RuntimeError(f'dock approach is blocked: {approach} -> {dock}')
     route = plan_route(obstacles, approach)
@@ -252,10 +247,14 @@ def main():
     ap.add_argument('--destination', choices=('A', 'B1', 'B2'), default='B1')
     ap.add_argument('--static-layout', action='store_true',
                     help='Plan in the fixed simulation layout while tracking workcell TF and live scan')
+    ap.add_argument('--nav2', action='store_true', help='Use Nav2 for transit between station approaches')
+    ap.add_argument('--from-open-space', action='store_true', help='Start Nav2 transit without backing out of A')
     ap.add_argument('--amr', type=Path, default=DEFAULT_AMR)
     ap.add_argument('--config', type=Path, help='Task YAML, defaults to the selected rack dock')
     ap.add_argument('--initial-offset', type=float, nargs=3, metavar=('DX', 'DY', 'DYAW'))
     args = ap.parse_args()
+    if args.from_open_space and not args.nav2:
+        ap.error('--from-open-space requires --nav2')
     obstacles = boxes(args.sdf)
     amr = parse_sdf(args.amr)
     start = amr_start(amr)
@@ -285,7 +284,11 @@ def main():
         dock_heading = min(dock_heading, (yaw_max - yaw_min) / 3)
     arrival_distance = dock_distance if precise_arrival else 0.012
     arrival_heading = dock_heading if precise_arrival else 0.012
+    stage_goal = ((*A_APPROACH_XY, start[2]) if args.destination == 'A' else
+                  dock_approach(initial_dock, approach_distance or 0.75))
     check_route(obstacles, start)
+    if args.nav2 and args.destination != 'A' and not redock_path_clear(obstacles, stage_goal, initial_dock):
+        raise RuntimeError(f'dock approach is blocked: {stage_goal} -> {initial_dock}')
     if args.offline_check:
         if args.destination == 'A':
             plan_route(obstacles, (*A_APPROACH_XY, 0), rack_dock[:2])
@@ -295,12 +298,17 @@ def main():
     laser_pose = sdf_pose(amr.find(".//sensor[@name='laser']"))
     import rclpy
     from rclpy.node import Node
+    from rclpy.signals import SignalHandlerOptions
     from rclpy.time import Time
     from geometry_msgs.msg import Twist
     from nav_msgs.msg import Odometry, OccupancyGrid
     from sensor_msgs.msg import LaserScan
     from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy, qos_profile_sensor_data
     from tf2_ros import Buffer, TransformException, TransformListener
+    if args.nav2:
+        from nav2_transit import Nav2Transit
+
+    transit_stage = 13
 
     class Navigator(Node):
 
@@ -311,12 +319,19 @@ def main():
             self.create_subscription(LaserScan, '/scan', self.scan_cb, qos_profile_sensor_data)
             self.buf = Buffer()
             self.listener = TransformListener(self.buf, self)
-            qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL, reliability=ReliabilityPolicy.RELIABLE)
             self.map = None
-            self.create_subscription(OccupancyGrid, '/map', self.map_cb, qos)
+            if not (args.nav2 or args.static_layout):
+                qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
+                                 reliability=ReliabilityPolicy.RELIABLE)
+                self.create_subscription(OccupancyGrid, '/map', self.map_cb, qos)
             self.route = None
             self.waypoint = 1
             self.stage = 1 if args.destination == 'A' else 0
+            self.transit = Nav2Transit(self) if args.nav2 else None
+            if args.nav2:
+                if args.destination == 'A' or args.from_open_space:
+                    self.stage = transit_stage
+                self.route = [stage_goal[:2], initial_dock[:2]]
             self.odom = None
             self.odom_wall = 0
             self.scan = None
@@ -332,8 +347,8 @@ def main():
             self.writer.writerow(['stage', 'time', 'x', 'y', 'yaw'])
             self.names = ['backout', 'align', 'follow', 'final_yaw', 'settle',
                           'redock_turn', 'redock_line', 'redock_yaw', 'redock_settle',
-                          'A_turn', 'A_line', 'A_yaw', 'A_settle']
-            self.merged = None
+                          'A_turn', 'A_line', 'A_yaw', 'A_settle', 'nav2_transit']
+            self.merged = obstacles if args.nav2 else None
             self.redock_target = None
             self.retried = False
             self.timer = self.create_timer(0.05, self.tick)
@@ -375,7 +390,7 @@ def main():
 
         def advance(self):
             self.command()
-            self.stage += 1
+            self.stage = transit_stage if self.stage == 0 and self.transit else self.stage + 1
             self.still_since = None
             print('stage:', self.names[self.stage] if self.stage < len(self.names) else 'done', flush=True)
 
@@ -428,6 +443,20 @@ def main():
                 self.last_log = now
             if self.odom is None or time.monotonic() - self.odom_wall > 1.0:
                 self.wait_for_pose()
+                return
+            if self.stage == transit_stage:
+                if self.transit.arrived(stage_goal):
+                    self.command()
+                    if abs(self.odom[0]) < 0.005 and abs(self.odom[1]) < 0.01:
+                        if not redock_path_clear(obstacles, (x, y, yaw), initial_dock):
+                            raise RuntimeError(f'dock approach is blocked from Nav2 stop: {(x, y, yaw)}')
+                        self.stage = 9 if args.destination == 'A' else 1
+                        print('Nav2 complete, stopped at station approach:', (x, y, yaw),
+                              'stage:', self.names[self.stage], flush=True)
+                elif self.scan_wall is not None and time.monotonic() - self.scan_wall <= 0.5:
+                    self.pub.publish(self.transit.current_velocity())
+                else:
+                    self.command()
                 return
             if self.laser_hold is not None and not self.laser_clear():
                 self.command()
@@ -524,15 +553,19 @@ def main():
             v = min(speed, max(min(0.025, speed / 4), 0.65 * dist)) * max(0.0, math.cos(error))
             steer_limit = min(0.4, speed * 2.5)
             self.command(-v if reverse else v, max(-steer_limit, min(steer_limit, 1.5 * error)))
-    rclpy.init()
+    rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = Navigator()
     try:
         while rclpy.ok() and (not node.done):
             rclpy.spin_once(node, timeout_sec=0.1)
+    except KeyboardInterrupt:
+        raise SystemExit(130)
     finally:
+        if node.transit:
+            node.transit.cancel()
         node.command()
         node.csvfile.close()
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 if __name__ == '__main__':
     main()

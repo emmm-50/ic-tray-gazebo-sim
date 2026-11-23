@@ -39,3 +39,23 @@ bash slam_fallback/run.sh ros run tf2_ros tf2_echo map laser
 ```
 
 TF 链为 `map → odom → base_link → laser`。地图质量取决于扫描路径和里程计；仿真雷达为前向 180°。可用 `IC_TRAY_SLAM_ROOT` 指向其他解包根目录。停止所有进程后可删除 `/tmp/ic-tray-slam-native` 清理临时依赖。
+
+## 准备 Nav2
+
+Nav2 演示与在线 SLAM 使用独立入口。本机使用原生 Jazzy 和 Nav2 1.3.14，Gazebo 继续在项目的 Conda 环境中运行。以下命令把所需 Nav2 包解到独立目录，无需系统安装。
+
+```bash
+mkdir -p /tmp/ic-tray-nav2-native/{debs,root}
+(
+  cd /tmp/ic-tray-nav2-native/debs
+  nav2_packages=$(apt-get -s install --no-install-recommends \
+    ros-jazzy-nav2-controller ros-jazzy-nav2-planner ros-jazzy-nav2-bt-navigator \
+    ros-jazzy-nav2-navfn-planner ros-jazzy-nav2-regulated-pure-pursuit-controller \
+    ros-jazzy-nav2-lifecycle-manager ros-jazzy-laser-filters \
+    | awk '/^Inst/ && $2 !~ /-dev(-compat)?$/ {print $2}')
+  apt-get download $nav2_packages
+  for deb in *.deb; do dpkg-deb -x "$deb" ../root || exit; done
+)
+```
+
+可用 `IC_TRAY_NAV2_ROOT` 指定其他解包根目录。`bash slam_fallback/run.sh nav2` 启动激光散点过滤、规划、控制、行为树和生命周期节点，`nav2-python` 在同一原生依赖环境中运行导航客户端。地图和定位由固定工位模式提供。 [完整演示命令](../mobile_workcell/README.zh-CN.md#nav2-开阔区导航)

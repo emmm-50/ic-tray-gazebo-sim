@@ -16,9 +16,21 @@ export ROS_DOMAIN_ID="${IC_TRAY_MOBILE_ROS_DOMAIN_ID:-181}"
 export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 export GZ_PARTITION="${IC_TRAY_MOBILE_GZ_PARTITION:-ic_tray_slam_fallback}"
 case "${1:-}" in
+  nav2|nav2-python)
+    mode="$1"
+    shift
+    nav2_root="${IC_TRAY_NAV2_ROOT:-/tmp/ic-tray-nav2-native/root}"
+    nav2_prefix="$nav2_root/opt/ros/jazzy"
+    export AMENT_PREFIX_PATH="$nav2_prefix:$AMENT_PREFIX_PATH"
+    export LD_LIBRARY_PATH="$nav2_prefix/lib:$nav2_root/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH"
+    export PYTHONPATH="$nav2_prefix/lib/python3.12/site-packages:$PYTHONPATH"
+    if [[ "$mode" == nav2 ]]; then
+      exec ros2 launch "$here/../mobile_workcell/nav2/navigation.launch.py" "$@"
+    fi
+    exec /usr/bin/python3 -u "$@" ;;
   mapping) exec ros2 launch slam_toolbox online_async_launch.py slam_params_file:="$here/mapper.yaml" use_sim_time:=true ;;
   save) shift; exec ros2 run nav2_map_server map_saver_cli -f "${1:?map output path required}" --ros-args -p use_sim_time:=true -p save_map_timeout:=10.0 ;;
   ros) shift; exec ros2 "$@" ;;
   python) shift; exec /usr/bin/python3 -u "$@" ;;
-  *) echo "Usage: $0 {mapping|save PATH|ros ARGS...|python ARGS...}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {mapping|save PATH|ros ARGS...|python ARGS...|nav2|nav2-python ARGS...}" >&2; exit 2 ;;
 esac

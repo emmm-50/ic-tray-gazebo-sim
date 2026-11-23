@@ -33,6 +33,12 @@
 bash mobile_workcell/run.sh demo
 ```
 
+安装原生 Jazzy 的 Nav2 依赖后，可让 Nav2 负责工位之间的行驶与遇障重规划，保留原精停和放盘补偿。 [Nav2 演示与依赖](mobile_workcell/README.zh-CN.md#nav2-开阔区导航)
+
+```bash
+bash mobile_workcell/run.sh demo --headless --nav2 --target b2-upper5 --target b1-lower3
+```
+
 ## 项目结构
 
 - `prrr_arm_description/`：机械臂 URDF、网格和模型说明。
@@ -148,4 +154,4 @@ bash tools/run_isolated.sh env ROS_DOMAIN_ID=182 GZ_PARTITION=ic_tray_integratio
 
 工位与托盘使用本项目基本体。传送台几何参考 [Gazebo 官方示例](https://github.com/gazebosim/gz-sim/blob/gz-sim8/examples/worlds/conveyor.sdf)（[Apache 2.0](https://github.com/gazebosim/gz-sim/blob/gz-sim8/LICENSE)）；[OSRF bookshelf](https://github.com/osrf/gazebo_models/blob/master/bookshelf/model.sdf)（[CC BY 3.0](https://github.com/osrf/gazebo_models/blob/master/LICENSE)）仅作尺寸和素材调研，未直接使用。接口参考 [ROS/Gazebo 版本对应](https://gazebosim.org/docs/harmonic/ros_installation/)、[gz_ros2_control](https://control.ros.org/jazzy/doc/gz_ros2_control/doc/index.html) 和 [DetachableJoint](https://gazebosim.org/api/sim/8/detachablejoints.html)。
 
-后续可扩展其余下层槽位，并验证实时地图一致性及持续障碍下的绕行。现场联调要依据实测模型、安装高度、驱动限值、抓取及安全条件。
+后续可扩展其余下层槽位及导航场景。现场联调要依据实测模型、安装高度、驱动限值、抓取及安全条件。

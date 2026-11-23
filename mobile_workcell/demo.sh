@@ -8,15 +8,17 @@ cd "$project_dir"
 
 headless=false
 two_trays=false
+nav2=false
 targets=()
 usage() {
-  printf 'Usage: bash mobile_workcell/run.sh demo [--headless] [--two-trays | --target TARGET [--target TARGET]]\n'
+  printf 'Usage: bash mobile_workcell/run.sh demo [--headless] [--nav2] [--two-trays | --target TARGET [--target TARGET]]\n'
   printf 'Targets: b1-upper2, b1-upper3, b2-upper5, b1-lower3\n'
 }
 while (($#)); do
   case "$1" in
     --headless) headless=true ;;
     --two-trays) two_trays=true ;;
+    --nav2) nav2=true ;;
     --target)
       if (($# < 2)); then usage >&2; exit 2; fi
       targets+=("$2")
@@ -92,17 +94,23 @@ if "$headless"; then sim_args+=(--headless); fi
 if "$two_trays"; then sim_args+=(--two-trays); fi
 start "$run_dir/sim.log" bash mobile_workcell/run.sh "${sim_args[@]}"
 sim_pid="${pids[-1]}"
-start "$run_dir/slam.log" bash slam_fallback/run.sh mapping
-slam_pid="${pids[-1]}"
-start "$run_dir/align.log" bash slam_fallback/run.sh python "$mobile_dir/align_slam.py"
+if "$nav2"; then
+  start "$run_dir/nav2.log" bash slam_fallback/run.sh nav2
+  mapping_pid="${pids[-1]}"
+  start "$run_dir/align.log" bash slam_fallback/run.sh python "$mobile_dir/align_slam.py" --fixed-map
+else
+  start "$run_dir/slam.log" bash slam_fallback/run.sh mapping
+  mapping_pid="${pids[-1]}"
+  start "$run_dir/align.log" bash slam_fallback/run.sh python "$mobile_dir/align_slam.py"
+fi
 align_pid="${pids[-1]}"
 
-printf '等待托盘生成与 SLAM 配准…\n'
+printf '等待托盘生成与定位…\n'
 # The arm and chassis are in the world SDF; the only create action spawns the tray.
 deadline=$((SECONDS + 90))
 until grep -Fq 'Entity creation successful' "$run_dir/sim.log" 2>/dev/null && \
       grep -Fq 'workcell_base=' "$run_dir/align.log" 2>/dev/null; do
-  for pid in "$sim_pid" "$slam_pid" "$align_pid"; do
+  for pid in "$sim_pid" "$mapping_pid" "$align_pid"; do
     if ! kill -0 "$pid" 2>/dev/null; then
       printf '演示组件提前退出，请检查 %s\n' "$run_dir" >&2
       exit 1
@@ -119,13 +127,17 @@ task_dir="$project_dir/ic_tray_sim/config"
 pickup_config="$task_dir/a_pickup.yaml"
 layout="$project_dir/artifacts/asset_sourcing/layout/slam/slam_workcell.sdf"
 planning_args=()
-if "$two_trays" || [[ "${targets[0]}" == b2-upper5 || "${targets[0]}" == b1-lower3 ]]; then
+nav_python=python
+if "$nav2"; then
+  nav_python=nav2-python
+  planning_args+=(--nav2)
+elif "$two_trays" || [[ "${targets[0]}" == b2-upper5 || "${targets[0]}" == b1-lower3 ]]; then
   planning_args+=(--static-layout)
 fi
 
 navigate() {
   local destination="$1" config="$2" drive="$3" stopped="$4" log="$5"
-  bash slam_fallback/run.sh python "$mobile_dir/navigate.py" \
+  bash slam_fallback/run.sh "$nav_python" "$mobile_dir/navigate.py" \
     --sdf "$layout" --destination "$destination" --config "$config" "${planning_args[@]}" \
     --csv "$drive" --output "$stopped" |& tee "$log"
 }

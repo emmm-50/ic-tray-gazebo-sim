@@ -19,7 +19,11 @@ def main():
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--integration", action="store_true")
     parser.add_argument("--two-trays", action="store_true", help="Enable refill with a second tray in integration mode")
+    parser.add_argument("--initial-pose", type=float, nargs=3, metavar=("X", "Y", "YAW"),
+                        help="Spawn the mobile base at a known alternate pose")
     args = parser.parse_args()
+    if args.integration and args.initial_pose is not None:
+        parser.error("--initial-pose is for the standalone mobile base")
 
     with TemporaryDirectory(prefix="run-", dir=args.runtime_dir) as run_dir:
         world = Path(run_dir) / "mobile_workcell.sdf"
@@ -29,7 +33,7 @@ def main():
             tray_names = ('tray', 'tray_2') if args.two_trays else ('tray',)
             world, xml, tray_sdf, tray_xyz = build(run_dir, tray_names=tray_names)
         else:
-            write_world(world)
+            write_world(world, args.initial_pose)
         gz_args = ["gz", "sim", "-r", "-v", "3"]
         if args.headless:
             gz_args.extend(("-s", "--headless-rendering"))

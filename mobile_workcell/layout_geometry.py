@@ -60,3 +60,15 @@ def load_b1_dock(config=DEFAULT_B1_CONFIG):
 def b1_dock(config=DEFAULT_B1_CONFIG):
     dock, _ = load_b1_dock(config)
     return dock
+
+
+def navigation_boxes(source):
+    """Uninflated planar obstacles shared by the reference and Nav2 navigators."""
+    allowed = {'warehouse_perimeter', 'fixed_island', 'west_landmark_cabinet',
+               'rack_riser', 'ic_tray_rack_metal', 'conveyor_risers'}
+    result = [(x, y, math.atan2(math.sin(yaw), math.cos(yaw)), sx / 2, sy / 2, name)
+              for x, y, _, yaw, (sx, sy, _), name in boxes(source, allowed)]
+    if not result:
+        raise ValueError('no reference obstacles found in SDF')
+    result.append((-2.91, -1.2, math.pi / 2, 0.35, 0.09, 'conveyor'))
+    return result

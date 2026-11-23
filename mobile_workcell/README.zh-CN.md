@@ -197,6 +197,43 @@ bash mobile_workcell/run.sh demo --headless --target b2-upper5 --target b1-lower
 
 下层放盘中心比上层第 3 槽前移约 12 mm。下层上方是上层板底面，轨迹须保留架外下降和水平退出动作。两站切换的搬运演示经 A 完成补盘。若单步测试 B2 导航，可给 `navigate.py` 指定 `--destination B2`，其默认配置为 `b2_slot5.yaml`。
 
+#### Nav2 开阔区导航
+
+按[原生 Jazzy 依赖说明](../slam_fallback/README.zh-CN.md#准备-nav2)准备 Nav2 后，从仓库根目录运行。
+
+```bash
+bash mobile_workcell/run.sh demo --headless --nav2 --target b2-upper5 --target b1-lower3
+```
+
+加 `--nav2` 后，`/map` 由当前 SDF 的障碍几何生成，栅格为 50 mm，全局坐标系为 `workcell`。定位节点将实时激光与同一份 SDF 配准，结合轮式里程计发布 `workcell → odom`。底盘继续发布 `odom → base_link`，静态 TF 连接 `base_link → laser`。这一模式使用已知仿真初始位姿，和在线 SLAM 建图入口分开运行。
+
+NavFn A* 计算开阔区路径，Regulated Pure Pursuit 跟踪并检查局部碰撞。全局和滚动局部代价地图都用 `workcell` 坐标系。全局规划使用 ROS 散点过滤后的 `/nav2/scan`，局部碰撞检查和精停继续读取原始 `/scan`。使用 Nav2 自带的路径失效重规划行为树，避免在可通行的备选路线之间反复切换。A 位先由原控制器倒出到通道等待点，Nav2 驶往货架等待区。返航时 Nav2 驶回 A 通道等待区。NavFn 在等待点附近寻找可达目标。导航进程确认停车并核对实停位置到工位的净空后，交给原精停动作。放盘继续使用已有的停车位姿补偿。 [Nav2 激光障碍层](https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/core_servers/costmap_2d/costmap_plugins/obstacle/)
+
+非 A 起点可在独立终端分别运行底盘仿真、固定地图定位和 Nav2。各终端先设置同一隔离域和分区。
+
+```bash
+export IC_TRAY_MOBILE_ROS_DOMAIN_ID=204 IC_TRAY_MOBILE_GZ_PARTITION=ic_tray_nav2_alt
+```
+
+```bash
+bash mobile_workcell/run.sh sim --headless --initial-pose -1.22 1.55 0.37
+bash slam_fallback/run.sh python mobile_workcell/align_slam.py --fixed-map --initial-pose -1.22 1.55 0.37
+bash slam_fallback/run.sh nav2
+```
+
+等待定位和 Nav2 就绪后，在同一 ROS 域提交去 B2 的导航任务。
+
+```bash
+bash slam_fallback/run.sh nav2-python mobile_workcell/navigate.py \
+  --nav2 --from-open-space --destination B2 \
+  --sdf artifacts/asset_sourcing/layout/slam/slam_workcell.sdf \
+  --csv /tmp/ic-tray-alt-drive.csv --output /tmp/ic-tray-alt-stopped.json
+```
+
+此入口使用独立底盘仿真检查已知开阔区起点。从货架回 A 时给同一导航脚本传 `--nav2 --destination A`。固定工位的精停依赖 SDF 与实际仿真场景一致，激光覆盖为车头前向 180°。
+
+持续障碍验收使用单目标 `--target b2-upper5`。记录首条 `/plan` 后，通过 Gazebo 世界的 `create` 服务加入箱体。箱体中心为 `(0, -0.67, 0.30)` m，尺寸为 `0.60 × 0.62 × 0.60` m，保持到演示结束。比较箱体生成前后的 `/plan`、全局代价地图和实际行车位姿。常规演示入口不生成该测试箱体。单束回波可能被全局散点过滤器移除，局部代价地图仍消费原始回波。
+
 #### 分步运行
 
 本机固定场景下，导航将出发时 SLAM Toolbox 发布的 `/map` 占据格叠加到 SDF 的二维障碍图。A 位起点取自底盘模型，倒车净空用合并后的障碍检查，驶出后用按底盘外形膨胀的障碍图做 A* 规划。行车用 `workcell → map → odom → base_link` 闭环跟踪。激光配准从同一份 SDF 几何中选取激光高度处的截面，在检测到明显漂移时更新 `workcell → map`。
