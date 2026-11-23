@@ -1,6 +1,6 @@
-"""Express a nominal B1 placement in a measured, stopped chassis frame.
+"""Express a nominal pickup or placement in a measured, stopped chassis frame.
 
-The pose JSON is the chassis (x, y, yaw) in the same world frame as B1.
+The pose JSON is the chassis (x, y, yaw) in the workcell frame.
 """
 import argparse
 import json
@@ -15,12 +15,14 @@ from dock_tolerance import dock_error, tolerance_from_config, within_tolerance
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'ic_tray_sim'))
 from ic_tray_sim.kinematics import b1_approach_xy, b1_waypoints
+from layout_geometry import amr_start
 from ic_tray_sim.scene import arm_mount_pose, b1_dock_pose
 
 
 def corrected_config(cfg, pose):
-    placement = cfg['placement']
-    nominal_x, nominal_y, nominal_yaw = arm_mount_pose(b1_dock_pose(cfg))
+    is_pickup = cfg.get('mode') == 'a_pickup'
+    nominal = amr_start() if is_pickup else b1_dock_pose(cfg)
+    nominal_x, nominal_y, nominal_yaw = arm_mount_pose(nominal)
     measured_x, measured_y, yaw = arm_mount_pose((pose['x'], pose['y'], pose['yaw']))
     c, s = math.cos(yaw), math.sin(yaw)
     nc, ns = math.cos(nominal_yaw), math.sin(nominal_yaw)
@@ -32,12 +34,23 @@ def corrected_config(cfg, pose):
         dx, dy = world_x - measured_x, world_y - measured_y
         return [c * dx + s * dy, -s * dx + c * dy]
 
+    def transform_yaw(local_yaw):
+        delta = nominal_yaw + local_yaw - yaw
+        return math.atan2(math.sin(delta), math.cos(delta))
+
+    if is_pickup:
+        pickup = cfg['pickup']
+        pickup['x'], pickup['y'] = transform(pickup['x'], pickup['y'])
+        pickup['yaw'] = transform_yaw(pickup.get('yaw', 0.0))
+        pickup['approach_from_stow'] = True
+        return cfg
+
+    placement = cfg['placement']
     x, y, z = placement['tool']
     approach_x, approach_y = b1_approach_xy(placement)
     placement['tool'] = [*transform(x, y), z]
     placement['approach_xy'] = transform(approach_x, approach_y)
-    yaw_delta = nominal_yaw + placement.get('yaw', 0.0) - yaw
-    placement['yaw'] = math.atan2(math.sin(yaw_delta), math.cos(yaw_delta))
+    placement['yaw'] = transform_yaw(placement.get('yaw', 0.0))
 
     # Check each commanded Cartesian waypoint before any arm motion.
     b1_waypoints(cfg, placement)
@@ -51,8 +64,8 @@ def main():
     parser.add_argument('--config', type=Path, default=ROOT / 'ic_tray_sim/config/b1_place.yaml')
     args = parser.parse_args()
     cfg = yaml.safe_load(args.config.read_text())
-    if cfg.get('mode') != 'b1_place':
-        raise ValueError('Expected a B1 placement config')
+    if cfg.get('mode') not in ('b1_place', 'a_pickup'):
+        raise ValueError('Expected a B1 placement or A pickup config')
     pose = json.loads(args.pose.read_text())
     tolerance = tolerance_from_config(cfg)
     if tolerance is not None:
@@ -64,7 +77,7 @@ def main():
                          f'dy={dy:.4f} m, dyaw={dyaw:.4f} rad')
     corrected_config(cfg, pose)
     args.output.write_text(yaml.safe_dump(cfg, sort_keys=False))
-    print(f'Corrected B1 config: {args.output}')
+    print(f'Corrected {cfg["mode"]} config: {args.output}')
 
 
 if __name__ == '__main__':

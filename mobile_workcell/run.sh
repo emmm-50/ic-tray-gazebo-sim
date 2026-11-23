@@ -28,7 +28,7 @@ case "${1:-}" in
     entry=(ros2 "$@")
     ;;
   *)
-    printf 'Usage: bash %s {demo [--headless]|sim [--headless]|keyboard|xbox|ros <ros2 arguments>}\n' "${BASH_SOURCE[0]}" >&2
+    printf 'Usage: bash %s {demo [--headless] [--two-trays]|sim [--headless]|keyboard|xbox|ros <ros2 arguments>}\n' "${BASH_SOURCE[0]}" >&2
     exit 2
     ;;
 esac

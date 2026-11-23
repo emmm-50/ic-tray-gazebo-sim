@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A-to-B1 reference-route navigator. All control poses are in workcell TF."""
+"""A/B1 reference-route navigator. All control poses are in workcell TF."""
 import argparse
 import csv
 import json
@@ -15,6 +15,7 @@ ROBOT_HALF_LENGTH = 0.37
 ROBOT_HALF_WIDTH = 0.245
 PLANNING_MARGIN = 0.03
 ROBOT_RADIUS = math.hypot(ROBOT_HALF_LENGTH, ROBOT_HALF_WIDTH) + PLANNING_MARGIN
+A_APPROACH_XY = (-1.45, -1.2)
 
 def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
@@ -50,7 +51,7 @@ def overlaps(a, b):
 
 def check_route(obstacles, start=None):
     start = amr_start() if start is None else start
-    segments = [(start, (-1.45, -1.2, math.pi))]
+    segments = [(start, (*A_APPROACH_XY, math.pi))]
     for a, b in segments:
         distance = math.hypot(b[0] - a[0], b[1] - a[1])
         da = wrap(b[2] - a[2])
@@ -61,7 +62,7 @@ def check_route(obstacles, start=None):
                  ROBOT_HALF_LENGTH, ROBOT_HALF_WIDTH)
             for obstacle in obstacles:
                 if overlaps(p, obstacle):
-                    raise RuntimeError(f'reference route collision at {p[:3]} with {obstacle[5]}')
+                    raise RuntimeError(f'reference route collision at {p[:3]} with {obstacle}')
     print(f'A escape: checked {len(obstacles)} obstacle boxes', flush=True)
 
 
@@ -99,7 +100,7 @@ def settle_decision(pose, dock, tolerance, retried, obstacles):
         raise RuntimeError(f'redock path is blocked: {pose} -> {target}')
     return 'retry', target
 
-def plan_route(obstacles, dock=None):
+def plan_route(obstacles, dock=None, start_xy=A_APPROACH_XY):
     """A* over configuration-space obstacles; simplify with checked sight lines."""
     dock = b1_dock() if dock is None else dock
     resolution = 0.05
@@ -115,7 +116,7 @@ def plan_route(obstacles, dock=None):
 
     def cell(p):
         return (round((p[0] - xmin) / resolution), round((p[1] - ymin) / resolution))
-    start = cell((-1.45, -1.2))
+    start = cell(start_xy)
     goal = cell(dock[:2])
     cache = {}
 
@@ -148,8 +149,11 @@ def plan_route(obstacles, dock=None):
         path.append(previous[path[-1]])
     path.reverse()
     pts = [point(n) for n in path]
-    pts[0] = (-1.45, -1.2)
-    pts[-1] = tuple(dock[:2])
+    pts[0] = tuple(start_xy)
+    if len(pts) == 1:
+        pts.append(tuple(dock[:2]))
+    else:
+        pts[-1] = tuple(dock[:2])
 
     def clear(a, b):
         n = max(1, math.ceil(math.dist(a, b) / 0.01))
@@ -232,6 +236,9 @@ def main():
     ap.add_argument('--output', required=True)
     ap.add_argument('--csv', required=True)
     ap.add_argument('--offline-check', action='store_true')
+    ap.add_argument('--destination', choices=('A', 'B1'), default='B1')
+    ap.add_argument('--static-layout', action='store_true',
+                    help='Plan in the fixed simulation layout while tracking workcell TF and live scan')
     ap.add_argument('--amr', type=Path, default=DEFAULT_AMR)
     ap.add_argument('--config', type=Path, default=DEFAULT_B1_CONFIG)
     ap.add_argument('--initial-offset', type=float, nargs=3, metavar=('DX', 'DY', 'DYAW'))
@@ -241,6 +248,11 @@ def main():
     start = amr_start(amr)
     dock, settings = load_b1_dock(args.config)
     tolerance = tolerance_from_config(settings)
+    if args.destination == 'A':
+        dock = start
+        tolerance = {'x': (-0.01, 0.01), 'y': (-0.01, 0.01), 'yaw': (-0.02, 0.02)}
+        if args.initial_offset:
+            ap.error('--initial-offset is only supported for B1')
     if args.initial_offset and tolerance is None:
         ap.error('--initial-offset requires dock_tolerance in --config')
     offset = args.initial_offset or (0.0, 0.0, 0.0)
@@ -251,7 +263,10 @@ def main():
     arrival_heading = 0.006 if precise_arrival else 0.012
     check_route(obstacles, start)
     if args.offline_check:
-        plan_route(obstacles, initial_dock)
+        if args.destination == 'A':
+            plan_route(obstacles, (*A_APPROACH_XY, 0), b1_dock(args.config)[:2])
+        else:
+            plan_route(obstacles, initial_dock)
         return
     laser_pose = sdf_pose(amr.find(".//sensor[@name='laser']"))
     import rclpy
@@ -277,7 +292,7 @@ def main():
             self.create_subscription(OccupancyGrid, '/map', self.map_cb, qos)
             self.route = None
             self.waypoint = 1
-            self.stage = 0
+            self.stage = 1 if args.destination == 'A' else 0
             self.odom = None
             self.odom_wall = 0
             self.scan = None
@@ -292,7 +307,8 @@ def main():
             self.writer = csv.writer(self.csvfile)
             self.writer.writerow(['stage', 'time', 'x', 'y', 'yaw'])
             self.names = ['backout', 'align', 'follow', 'final_yaw', 'settle',
-                          'redock_turn', 'redock_line', 'redock_yaw', 'redock_settle']
+                          'redock_turn', 'redock_line', 'redock_yaw', 'redock_settle',
+                          'A_turn', 'A_line', 'A_yaw', 'A_settle']
             self.merged = None
             self.redock_target = None
             self.retried = False
@@ -352,21 +368,6 @@ def main():
             except TransformException:
                 self.wait_for_pose()
                 return
-            if self.route is None:
-                if self.map is None:
-                    self.command()
-                    return
-                try:
-                    map_tf = self.buf.lookup_transform('workcell', self.map.header.frame_id, Time())
-                except TransformException:
-                    self.command()
-                    return
-                overlay = map_obstacles(self.map, map_tf)
-                merged = obstacles + overlay
-                print(f'SLAM map overlay: {len(overlay)} occupied cells, {self.map.info.width} x {self.map.info.height}, resolution {self.map.info.resolution:.3f} m', flush=True)
-                check_route(merged, start)
-                self.merged = merged
-                self.route = plan_route(merged, initial_dock)
             x = t.transform.translation.x
             y = t.transform.translation.y
             yaw = yaw_from_quaternion(t.transform.rotation)
@@ -375,6 +376,28 @@ def main():
             if now - stamp > 0.5:
                 self.wait_for_pose()
                 return
+            if self.route is None:
+                merged = obstacles
+                if args.static_layout:
+                    print('Planning with the fixed workcell layout', flush=True)
+                else:
+                    if self.map is None:
+                        self.command()
+                        return
+                    try:
+                        map_tf = self.buf.lookup_transform('workcell', self.map.header.frame_id, Time())
+                    except TransformException:
+                        self.command()
+                        return
+                    overlay = map_obstacles(self.map, map_tf)
+                    merged = obstacles + overlay
+                    print(f'SLAM map overlay: {len(overlay)} occupied cells, {self.map.info.width} x {self.map.info.height}, resolution {self.map.info.resolution:.3f} m', flush=True)
+                    check_route(merged, start)
+                self.merged = merged
+                if args.destination == 'A':
+                    self.route = plan_route(merged, (*A_APPROACH_XY, 0), (x, y))
+                else:
+                    self.route = plan_route(merged, initial_dock)
             if now - self.last_log >= 0.1:
                 self.writer.writerow([self.names[self.stage], f'{now:.3f}', x, y, yaw])
                 self.csvfile.flush()
@@ -389,7 +412,7 @@ def main():
                 self.command()
                 raise RuntimeError('redock path is no longer clear from the current pose')
             if self.stage == 0:
-                self.line(x, y, yaw, -1.45, -1.2, True, 0.02)
+                self.line(x, y, yaw, *A_APPROACH_XY, True, 0.02)
             elif self.stage == 1:
                 tx, ty = self.route[self.waypoint]
                 self.turn(yaw, math.atan2(ty - y, tx - x))
@@ -398,7 +421,7 @@ def main():
                 if math.hypot(tx - x, ty - y) < (arrival_distance if self.waypoint == len(self.route) - 1 else 0.025):
                     self.command()
                     if self.waypoint == len(self.route) - 1:
-                        self.stage = 3
+                        self.stage = 9 if args.destination == 'A' else 3
                     else:
                         self.waypoint += 1
                         self.stage = 1
@@ -407,6 +430,12 @@ def main():
                     self.line(x, y, yaw, tx, ty, False, 0.001)
             elif self.stage == 3:
                 self.turn(yaw, initial_dock[2], tolerance=arrival_heading)
+            elif self.stage == 9:
+                self.turn(yaw, math.atan2(start[1] - y, start[0] - x), tolerance=0.006, speed=0.2)
+            elif self.stage == 10:
+                self.line(x, y, yaw, start[0], start[1], False, 0.003, speed=0.06)
+            elif self.stage == 11:
+                self.turn(yaw, start[2], tolerance=0.006, speed=0.2)
             elif self.stage == 5:
                 tx, ty, target_yaw = self.redock_target
                 heading = math.atan2(ty - y, tx - x) if math.hypot(tx - x, ty - y) > 0.003 else target_yaw
@@ -430,7 +459,12 @@ def main():
             label = 'second' if self.retried else 'first'
             error = dock_error(pose, dock)
             print(f'{label} settled: {pose}, dock error: {error}', flush=True)
-            action, target = settle_decision(pose, dock, tolerance, self.retried, self.merged)
+            if args.destination == 'A':
+                if not within_tolerance(pose, dock, tolerance):
+                    raise RuntimeError(f'A dock tolerance exceeded: {error}')
+                action, target = 'accept', None
+            else:
+                action, target = settle_decision(pose, dock, tolerance, self.retried, self.merged)
             if action == 'retry':
                 print(f'outside dock tolerance; retrying toward {target}', flush=True)
                 self.redock_target = target

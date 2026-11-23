@@ -3,22 +3,23 @@ from launch.actions import RegisterEventHandler
 from launch.event_handlers import OnProcessExit
 from launch_ros.actions import Node
 
+from .scene import suction_topic
 
-def suction_bridge(include_clock=False):
-    topics = [
-        '/suction/attach@std_msgs/msg/Empty]gz.msgs.Empty',
-        '/suction/detach@std_msgs/msg/Empty]gz.msgs.Empty',
-        '/suction/state@std_msgs/msg/String[gz.msgs.StringMsg',
-    ]
+
+def suction_bridge(include_clock=False, tray_names=('tray',)):
+    topics = []
+    parameters = {}
+    for name in tray_names:
+        topic = suction_topic(name)
+        topics.extend([topic + '/attach@std_msgs/msg/Empty]gz.msgs.Empty',
+                       topic + '/detach@std_msgs/msg/Empty]gz.msgs.Empty',
+                       topic + '/state@std_msgs/msg/String[gz.msgs.StringMsg'])
+        parameters[f'qos_overrides.{topic}/state.publisher.durability'] = 'transient_local'
+        parameters[f'qos_overrides.{topic}/state.publisher.depth'] = 1
     if include_clock:
         topics.insert(0, '/clock@rosgraph_msgs/msg/Clock[gz.msgs.Clock')
-    return Node(
-        package='ros_gz_bridge', executable='parameter_bridge', output='screen',
-        parameters=[{
-            'qos_overrides./suction/state.publisher.durability': 'transient_local',
-            'qos_overrides./suction/state.publisher.depth': 1,
-        }], arguments=topics,
-    )
+    return Node(package='ros_gz_bridge', executable='parameter_bridge', output='screen',
+                parameters=[parameters], arguments=topics)
 
 
 def arm_controllers():

@@ -100,15 +100,19 @@ def world_sdf(items):
       <light name="sun" type="directional"><pose>0 0 5 0 0 0</pose><diffuse>0.8 0.8 0.8 1</diffuse><direction>-0.5 0.2 -1</direction></light>''' + ''.join(items) + '</world></sdf>'
 
 
-def tray_sdf(cfg):
+def tray_sdf(cfg, name='tray'):
     tray = cfg['tray']
     size = tray['size']
-    model = box('tray', [0, 0, 0],
+    model = box(name, [0, 0, 0],
                 size, '.15 .25 .65 1', False, tray['mass'])
     return '<sdf version="1.9">' + model + '</sdf>'
 
 
-def robot_xml(description_dir, controllers, cfg):
+def suction_topic(name):
+    return '/suction' if name == 'tray' else f'/suction/{name}'
+
+
+def robot_xml(description_dir, controllers, cfg, tray_names=('tray',)):
     root = ET.parse(Path(description_dir) / 'urdf/prrr_arm.urdf').getroot()
     for mesh in root.iter('mesh'):
         mesh.set('filename', str(Path(description_dir) / 'meshes' / Path(mesh.get('filename')).name))
@@ -143,8 +147,12 @@ def robot_xml(description_dir, controllers, cfg):
     gazebo = ET.SubElement(root, 'gazebo')
     plugin = ET.SubElement(gazebo, 'plugin', {'filename': 'libgz_ros2_control-system.so', 'name': 'gz_ros2_control::GazeboSimROS2ControlPlugin'})
     ET.SubElement(plugin, 'parameters').text = str(controllers)
-    detachable = ET.SubElement(gazebo, 'plugin', {'filename': 'gz-sim-detachable-joint-system', 'name': 'gz::sim::systems::DetachableJoint'})
-    for key, value in [('parent_link', 'wrist_link'), ('child_model', 'tray'), ('child_link', 'body'),
-                       ('detach_topic', '/suction/detach'), ('attach_topic', '/suction/attach'), ('output_topic', '/suction/state')]:
-        ET.SubElement(detachable, key).text = value
+    for name in tray_names:
+        topic = suction_topic(name)
+        detachable = ET.SubElement(gazebo, 'plugin', {'filename': 'gz-sim-detachable-joint-system', 'name': 'gz::sim::systems::DetachableJoint'})
+        if name != 'tray':
+            ET.SubElement(detachable, 'suppress_child_warning').text = 'true'
+        for key, value in [('parent_link', 'wrist_link'), ('child_model', name), ('child_link', 'body'),
+                           ('detach_topic', topic + '/detach'), ('attach_topic', topic + '/attach'), ('output_topic', topic + '/state')]:
+            ET.SubElement(detachable, key).text = value
     return ET.tostring(root, encoding='unicode')

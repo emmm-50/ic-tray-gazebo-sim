@@ -14,6 +14,7 @@ from control_msgs.msg import JointTolerance
 from trajectory_msgs.msg import JointTrajectoryPoint
 from std_msgs.msg import Empty, String
 from .kinematics import JOINTS, TOOL_Z0, b1_waypoints, solve, stow_joints
+from .scene import suction_topic
 
 
 class Transfer(Node):
@@ -23,11 +24,13 @@ class Transfer(Node):
         self.declare_parameter('task_config', default)
         with open(self.get_parameter('task_config').value, encoding='utf-8') as f:
             self.cfg = yaml.safe_load(f)
+        self.declare_parameter('tray_name', 'tray')
+        topic = suction_topic(self.get_parameter('tray_name').value)
         self.client = ActionClient(self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory')
-        self.attach = self.create_publisher(Empty, '/suction/attach', 10)
-        self.detach = self.create_publisher(Empty, '/suction/detach', 10)
+        self.attach = self.create_publisher(Empty, topic + '/attach', 10)
+        self.detach = self.create_publisher(Empty, topic + '/detach', 10)
         self.state = None
-        self.create_subscription(String, '/suction/state', self.on_state,
+        self.create_subscription(String, topic + '/state', self.on_state,
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
 
     def on_state(self, msg):
@@ -105,8 +108,8 @@ class Transfer(Node):
         p = c['pickup']; t = c['tray']
         gap = c['suction_gap']; travel = TOOL_Z0 + c['travel_lift']
         pick_z = p['surface'] + t['size'][2] + gap
-        pickup = solve_task(p['x'], p['y'], pick_z)
-        pickup_approach = solve_task(p['x'], p['y'], travel)
+        pickup = solve_task(p['x'], p['y'], pick_z, yaw=p.get('yaw', 0.0))
+        pickup_approach = solve_task(p['x'], p['y'], travel, yaw=p.get('yaw', 0.0))
         if c.get('mode') == 'a_pickup':
             stow = stow_joints(c)
         else:
@@ -116,6 +119,8 @@ class Transfer(Node):
             placement = solve_task(s['x'], s['y'], place_z)
         self.get_logger().info('Release startup joint, then descend to pickup')
         self.suction(False)
+        if p.get('approach_from_stow', False):
+            self.move('pickup approach', pickup_approach)
         self.move('pickup', pickup)
         self.suction(True)
         self.move('lift tray', pickup_approach)

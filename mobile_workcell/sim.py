@@ -18,6 +18,7 @@ def main():
     parser.add_argument("runtime_dir", type=Path)
     parser.add_argument("--headless", action="store_true")
     parser.add_argument("--integration", action="store_true")
+    parser.add_argument("--two-trays", action="store_true", help="Enable refill with a second tray in integration mode")
     args = parser.parse_args()
 
     with TemporaryDirectory(prefix="run-", dir=args.runtime_dir) as run_dir:
@@ -25,7 +26,8 @@ def main():
         if args.integration:
             from integration import build
             from ic_tray_sim.launch_support import suction_bridge, arm_controllers, tray_after_controllers
-            world, xml, tray_sdf, tray_xyz = build(run_dir)
+            tray_names = ('tray', 'tray_2') if args.two_trays else ('tray',)
+            world, xml, tray_sdf, tray_xyz = build(run_dir, tray_names=tray_names)
         else:
             write_world(world)
         gz_args = ["gz", "sim", "-r", "-v", "3"]
@@ -68,7 +70,7 @@ def main():
                 parameters=[{"robot_description": xml, "use_sim_time": True}],
                 output="screen",
             )
-            suction = suction_bridge()
+            suction = suction_bridge(tray_names=tray_names)
             controllers = arm_controllers()
             tray_handler = tray_after_controllers(controllers, tray_sdf, tray_xyz)
             actions.extend([

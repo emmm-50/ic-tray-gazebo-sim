@@ -170,6 +170,16 @@ bash mobile_workcell/run.sh demo
 
 命令会构建项目包并打开 Gazebo，依次完成 A 位取盘、SLAM 导航、停车修正和 B1 上层第 3 槽放盘退臂。完成后 Gazebo 暂停在最终画面，关闭窗口或按 Ctrl+C 结束本次演示。无界面运行使用 `bash mobile_workcell/run.sh demo --headless`，完成后自动退出。命令会输出本次日志目录 `log/demo/demo-*`。
 
+连续搬两盘时，使用同一 Gazebo 世界和同一套 SLAM：
+
+```bash
+bash mobile_workcell/run.sh demo --two-trays
+```
+
+第一盘放到 B1 上层第 3 槽，空车返回 A。第二盘补到 A 后，以实测停车位姿修正取盘目标，再送往 B1 上层第 2 槽。放盘后空车回到 A。可同时加 `--headless`。本次运行的 `occupied.csv` 按放盘完成顺序记录托盘和槽位，`rounds.csv` 记录每轮从开始取盘到返回 A 的墙钟耗时。根日志目录和 `round-2/` 分别保存两轮的取放、去程和返程记录。
+
+两盘演示在固定仿真场景内使用 SDF 障碍图规划。首轮闭环后累计的 SLAM 占据图曾在 A 出站路径产生虚假占据。两盘演示仍通过实时激光与 SLAM 配准得到工作区位姿，正向行驶时继续用实时扫描停车和续行。A 位倒车沿固定取盘通道，使用 SDF 验证净空。
+
 #### 分步运行
 
 本机固定场景下，导航将出发时 SLAM Toolbox 发布的 `/map` 占据格叠加到 SDF 的二维障碍图。A 位起点取自底盘模型，倒车净空用合并后的障碍检查，驶出后用按底盘外形膨胀的障碍图做 A* 规划。行车用 `workcell → map → odom → base_link` 闭环跟踪。激光配准从同一份 SDF 几何中选取激光高度处的截面，在检测到明显漂移时更新 `workcell → map`。

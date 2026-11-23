@@ -7,18 +7,17 @@ project_dir="$(dirname -- "$mobile_dir")"
 cd "$project_dir"
 
 headless=false
-case "${1:-}" in
-  '') ;;
-  --headless) headless=true; shift ;;
-  -h|--help)
-    printf 'Usage: bash mobile_workcell/run.sh demo [--headless]\n'
-    exit 0 ;;
-  *) printf 'Usage: bash mobile_workcell/run.sh demo [--headless]\n' >&2; exit 2 ;;
-esac
-if (($#)); then
-  printf 'Usage: bash mobile_workcell/run.sh demo [--headless]\n' >&2
-  exit 2
-fi
+two_trays=false
+usage() { printf 'Usage: bash mobile_workcell/run.sh demo [--headless] [--two-trays]\n'; }
+while (($#)); do
+  case "$1" in
+    --headless) headless=true ;;
+    --two-trays) two_trays=true ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+  shift
+done
 
 mkdir -p "$project_dir/log/demo"
 run_dir="$(mktemp -d "$project_dir/log/demo/demo-XXXXXX")"
@@ -57,6 +56,7 @@ bash tools/run_isolated.sh colcon --log-base "$run_dir/colcon" build \
 
 sim_args=(sim --integration)
 if "$headless"; then sim_args+=(--headless); fi
+if "$two_trays"; then sim_args+=(--two-trays); fi
 start "$run_dir/sim.log" bash mobile_workcell/run.sh "${sim_args[@]}"
 sim_pid="${pids[-1]}"
 start "$run_dir/slam.log" bash slam_fallback/run.sh mapping
@@ -82,21 +82,68 @@ until grep -Fq 'Entity creation successful' "$run_dir/sim.log" 2>/dev/null && \
   sleep 1
 done
 
-printf 'A 位取盘…\n'
-bash mobile_workcell/run.sh ros run ic_tray_sim pick_place --ros-args \
-  -p task_config:="$project_dir/ic_tray_sim/config/a_pickup.yaml" |& tee "$run_dir/pickup.log"
-printf '导航至 B1…\n'
-b1_config="$project_dir/ic_tray_sim/config/b1_place.yaml"
-bash slam_fallback/run.sh python "$mobile_dir/navigate.py" \
-  --sdf "$project_dir/artifacts/asset_sourcing/layout/slam/slam_workcell.sdf" \
-  --config "$b1_config" \
-  --csv "$run_dir/drive.csv" --output "$run_dir/stopped.json" |& tee "$run_dir/navigate.log"
-printf '修正停车位姿并放盘…\n'
-bash tools/run_isolated.sh python "$mobile_dir/correct_b1_pose.py" \
-  "$run_dir/stopped.json" "$run_dir/b1-corrected.yaml" \
-  --config "$b1_config" |& tee "$run_dir/correction.log"
-bash mobile_workcell/run.sh ros run ic_tray_sim pick_place --ros-args \
-  -p task_config:="$run_dir/b1-corrected.yaml" |& tee "$run_dir/place.log"
+task_dir="$project_dir/ic_tray_sim/config"
+pickup_config="$task_dir/a_pickup.yaml"
+layout="$project_dir/artifacts/asset_sourcing/layout/slam/slam_workcell.sdf"
+planning_args=()
+if "$two_trays"; then planning_args+=(--static-layout); fi
+
+navigate() {
+  local destination="$1" config="$2" drive="$3" stopped="$4" log="$5"
+  bash slam_fallback/run.sh python "$mobile_dir/navigate.py" \
+    --sdf "$layout" --destination "$destination" --config "$config" "${planning_args[@]}" \
+    --csv "$drive" --output "$stopped" |& tee "$log"
+}
+
+correct() {
+  bash tools/run_isolated.sh python "$mobile_dir/correct_b1_pose.py" \
+    "$1" "$2" --config "$3" |& tee "$4"
+}
+
+transfer() {
+  bash mobile_workcell/run.sh ros run ic_tray_sim pick_place --ros-args \
+    -p task_config:="$1" -p tray_name:="$2" |& tee "$3"
+}
+
+trays=(tray)
+slots=(3)
+place_configs=(b1_place.yaml)
+if "$two_trays"; then
+  trays+=(tray_2)
+  slots+=(2)
+  place_configs+=(b1_slot2.yaml)
+fi
+printf 'station,slot,tray\n' > "$run_dir/occupied.csv"
+printf 'tray,wall_seconds\n' > "$run_dir/rounds.csv"
+for i in "${!trays[@]}"; do
+  tray="${trays[i]}"
+  slot="${slots[i]}"
+  place_config="$task_dir/${place_configs[i]}"
+  round_dir="$run_dir"
+  if ((i > 0)); then
+    round_dir="$run_dir/round-$((i + 1))"
+    mkdir -p "$round_dir"
+    correct "$a_stopped" "$round_dir/a-corrected.yaml" "$pickup_config" "$round_dir/a-correction.log"
+    pickup_config="$round_dir/a-corrected.yaml"
+    bash tools/run_isolated.sh env GZ_PARTITION="$IC_TRAY_MOBILE_GZ_PARTITION" GZ_IP=127.0.0.1 \
+      python "$mobile_dir/integration.py" "$tray" |& tee "$round_dir/refill.log"
+  fi
+  started="$SECONDS"
+  printf 'A 位取盘 %s…\n' "$tray"
+  transfer "$pickup_config" "$tray" "$round_dir/pickup.log"
+  printf '导航至 B1 第 %s 槽…\n' "$slot"
+  navigate B1 "$place_config" "$round_dir/drive.csv" "$round_dir/stopped.json" "$round_dir/navigate.log"
+  printf '修正停车位姿并放盘…\n'
+  correct "$round_dir/stopped.json" "$round_dir/b1-corrected.yaml" "$place_config" "$round_dir/correction.log"
+  transfer "$round_dir/b1-corrected.yaml" "$tray" "$round_dir/place.log"
+  printf 'B1,%s,%s\n' "$slot" "$tray" >> "$run_dir/occupied.csv"
+  if "$two_trays"; then
+    printf '空车返回 A 位…\n'
+    a_stopped="$round_dir/a-stopped.json"
+    navigate A "$place_config" "$round_dir/return-drive.csv" "$a_stopped" "$round_dir/return.log"
+  fi
+  printf '%s,%s\n' "$tray" "$((SECONDS - started))" >> "$run_dir/rounds.csv"
+done
 
 printf '演示完成。日志：%s\n' "$run_dir"
 if ! "$headless"; then
