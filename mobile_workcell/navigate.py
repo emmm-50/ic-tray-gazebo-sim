@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A/B1 reference-route navigator. All control poses are in workcell TF."""
+"""A/rack reference-route navigator. All control poses are in workcell TF."""
 import argparse
 import csv
 import json
@@ -171,6 +171,19 @@ def plan_route(obstacles, dock=None, start_xy=A_APPROACH_XY):
     print('A* reference route:', route, flush=True)
     return route
 
+
+def plan_dock_route(obstacles, dock, approach_distance):
+    if not approach_distance:
+        return plan_route(obstacles, dock)
+    x, y, yaw = dock
+    approach = (x - approach_distance * math.cos(yaw), y - approach_distance * math.sin(yaw), yaw)
+    if not redock_path_clear(obstacles, approach, dock):
+        raise RuntimeError(f'dock approach is blocked: {approach} -> {dock}')
+    route = plan_route(obstacles, approach)
+    print('Straight dock approach:', approach[:2], '->', dock[:2], flush=True)
+    return [*route, dock[:2]]
+
+
 def yaw_from_quaternion(q):
     return math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
 
@@ -236,37 +249,48 @@ def main():
     ap.add_argument('--output', required=True)
     ap.add_argument('--csv', required=True)
     ap.add_argument('--offline-check', action='store_true')
-    ap.add_argument('--destination', choices=('A', 'B1'), default='B1')
+    ap.add_argument('--destination', choices=('A', 'B1', 'B2'), default='B1')
     ap.add_argument('--static-layout', action='store_true',
                     help='Plan in the fixed simulation layout while tracking workcell TF and live scan')
     ap.add_argument('--amr', type=Path, default=DEFAULT_AMR)
-    ap.add_argument('--config', type=Path, default=DEFAULT_B1_CONFIG)
+    ap.add_argument('--config', type=Path, help='Task YAML, defaults to the selected rack dock')
     ap.add_argument('--initial-offset', type=float, nargs=3, metavar=('DX', 'DY', 'DYAW'))
     args = ap.parse_args()
     obstacles = boxes(args.sdf)
     amr = parse_sdf(args.amr)
     start = amr_start(amr)
-    dock, settings = load_b1_dock(args.config)
+    default_config = DEFAULT_B1_CONFIG.with_name('b2_slot5.yaml') if args.destination == 'B2' else DEFAULT_B1_CONFIG
+    dock, settings = load_b1_dock(args.config or default_config)
+    rack_dock = dock
+    approach_distance = settings.get('dock_approach_distance', 0.0)
     tolerance = tolerance_from_config(settings)
     if args.destination == 'A':
         dock = start
         tolerance = {'x': (-0.01, 0.01), 'y': (-0.01, 0.01), 'yaw': (-0.02, 0.02)}
         if args.initial_offset:
-            ap.error('--initial-offset is only supported for B1')
+            ap.error('--initial-offset is only supported at the rack')
     if args.initial_offset and tolerance is None:
         ap.error('--initial-offset requires dock_tolerance in --config')
     offset = args.initial_offset or (0.0, 0.0, 0.0)
     precise_arrival = tolerance is not None and args.initial_offset is None
     initial_dock = (dock_center(dock, tolerance) if precise_arrival else
                     (dock[0] + offset[0], dock[1] + offset[1], wrap(dock[2] + offset[2])))
-    arrival_distance = 0.003 if precise_arrival else 0.012
-    arrival_heading = 0.006 if precise_arrival else 0.012
+    dock_distance, dock_heading = 0.003, 0.006
+    if tolerance is not None:
+        # The tightest dock needs room inside its acceptance interval at first stop.
+        x_min, x_max = tolerance['x']
+        y_min, y_max = tolerance['y']
+        yaw_min, yaw_max = tolerance['yaw']
+        dock_distance = min(dock_distance, (x_max - x_min) / 3, (y_max - y_min) / 3)
+        dock_heading = min(dock_heading, (yaw_max - yaw_min) / 3)
+    arrival_distance = dock_distance if precise_arrival else 0.012
+    arrival_heading = dock_heading if precise_arrival else 0.012
     check_route(obstacles, start)
     if args.offline_check:
         if args.destination == 'A':
-            plan_route(obstacles, (*A_APPROACH_XY, 0), b1_dock(args.config)[:2])
+            plan_route(obstacles, (*A_APPROACH_XY, 0), rack_dock[:2])
         else:
-            plan_route(obstacles, initial_dock)
+            plan_dock_route(obstacles, initial_dock, approach_distance)
         return
     laser_pose = sdf_pose(amr.find(".//sensor[@name='laser']"))
     import rclpy
@@ -397,7 +421,7 @@ def main():
                 if args.destination == 'A':
                     self.route = plan_route(merged, (*A_APPROACH_XY, 0), (x, y))
                 else:
-                    self.route = plan_route(merged, initial_dock)
+                    self.route = plan_dock_route(merged, initial_dock, approach_distance)
             if now - self.last_log >= 0.1:
                 self.writer.writerow([self.names[self.stage], f'{now:.3f}', x, y, yaw])
                 self.csvfile.flush()
@@ -438,13 +462,13 @@ def main():
                 self.turn(yaw, start[2], tolerance=0.006, speed=0.2)
             elif self.stage == 5:
                 tx, ty, target_yaw = self.redock_target
-                heading = math.atan2(ty - y, tx - x) if math.hypot(tx - x, ty - y) > 0.003 else target_yaw
+                heading = math.atan2(ty - y, tx - x) if math.hypot(tx - x, ty - y) > dock_distance else target_yaw
                 self.turn(yaw, heading, tolerance=0.006, speed=0.2)
             elif self.stage == 6:
                 tx, ty, _ = self.redock_target
-                self.line(x, y, yaw, tx, ty, False, 0.003, speed=0.06)
+                self.line(x, y, yaw, tx, ty, False, dock_distance, speed=0.06)
             elif self.stage == 7:
-                self.turn(yaw, self.redock_target[2], tolerance=0.006, speed=0.2)
+                self.turn(yaw, self.redock_target[2], tolerance=dock_heading, speed=0.2)
             else:
                 self.command()
                 if abs(self.odom[0]) < 0.005 and abs(self.odom[1]) < 0.01:

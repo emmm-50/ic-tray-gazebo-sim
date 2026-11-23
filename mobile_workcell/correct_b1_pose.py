@@ -73,7 +73,8 @@ def main():
         dock = b1_dock_pose(cfg)
         if not within_tolerance(measured, dock, tolerance):
             dx, dy, dyaw = dock_error(measured, dock)
-            parser.error(f'B1 needs re-docking before placement: dx={dx:.4f} m, '
+            station = cfg.get('station', 'B1')
+            parser.error(f'{station} needs re-docking before placement: dx={dx:.4f} m, '
                          f'dy={dy:.4f} m, dyaw={dyaw:.4f} rad')
     corrected_config(cfg, pose)
     args.output.write_text(yaml.safe_dump(cfg, sort_keys=False))

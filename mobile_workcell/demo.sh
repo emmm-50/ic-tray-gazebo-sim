@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the complete A pickup, SLAM navigation and B1 placement demonstration.
+# Run the complete A pickup, navigation and rack placement demonstration.
 set -euo pipefail
 
 mobile_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,15 +8,48 @@ cd "$project_dir"
 
 headless=false
 two_trays=false
-usage() { printf 'Usage: bash mobile_workcell/run.sh demo [--headless] [--two-trays]\n'; }
+targets=()
+usage() {
+  printf 'Usage: bash mobile_workcell/run.sh demo [--headless] [--two-trays | --target TARGET [--target TARGET]]\n'
+  printf 'Targets: b1-upper2, b1-upper3, b2-upper5, b1-lower3\n'
+}
 while (($#)); do
   case "$1" in
     --headless) headless=true ;;
     --two-trays) two_trays=true ;;
+    --target)
+      if (($# < 2)); then usage >&2; exit 2; fi
+      targets+=("$2")
+      shift ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
   shift
+done
+
+if "$two_trays"; then
+  if ((${#targets[@]})); then usage >&2; exit 2; fi
+  targets=(b1-upper3 b1-upper2)
+elif ((${#targets[@]} == 0)); then
+  targets=(b1-upper3)
+elif ((${#targets[@]} == 2)); then
+  if [[ "${targets[0]}" == "${targets[1]}" ]]; then usage >&2; exit 2; fi
+  two_trays=true
+elif ((${#targets[@]} > 2)); then
+  usage >&2
+  exit 2
+fi
+stations=()
+slots=()
+place_configs=()
+for target in "${targets[@]}"; do
+  case "$target" in
+    b1-upper2) stations+=(B1); slots+=(2); place_configs+=(b1_slot2.yaml) ;;
+    b1-upper3) stations+=(B1); slots+=(3); place_configs+=(b1_place.yaml) ;;
+    b2-upper5) stations+=(B2); slots+=(5); place_configs+=(b2_slot5.yaml) ;;
+    b1-lower3) stations+=(B1); slots+=(lower-3); place_configs+=(b1_lower_slot3.yaml) ;;
+    *) usage >&2; exit 2 ;;
+  esac
 done
 
 mkdir -p "$project_dir/log/demo"
@@ -86,7 +119,9 @@ task_dir="$project_dir/ic_tray_sim/config"
 pickup_config="$task_dir/a_pickup.yaml"
 layout="$project_dir/artifacts/asset_sourcing/layout/slam/slam_workcell.sdf"
 planning_args=()
-if "$two_trays"; then planning_args+=(--static-layout); fi
+if "$two_trays" || [[ "${targets[0]}" == b2-upper5 || "${targets[0]}" == b1-lower3 ]]; then
+  planning_args+=(--static-layout)
+fi
 
 navigate() {
   local destination="$1" config="$2" drive="$3" stopped="$4" log="$5"
@@ -106,17 +141,12 @@ transfer() {
 }
 
 trays=(tray)
-slots=(3)
-place_configs=(b1_place.yaml)
-if "$two_trays"; then
-  trays+=(tray_2)
-  slots+=(2)
-  place_configs+=(b1_slot2.yaml)
-fi
+if "$two_trays"; then trays+=(tray_2); fi
 printf 'station,slot,tray\n' > "$run_dir/occupied.csv"
 printf 'tray,wall_seconds\n' > "$run_dir/rounds.csv"
 for i in "${!trays[@]}"; do
   tray="${trays[i]}"
+  station="${stations[i]}"
   slot="${slots[i]}"
   place_config="$task_dir/${place_configs[i]}"
   round_dir="$run_dir"
@@ -131,12 +161,12 @@ for i in "${!trays[@]}"; do
   started="$SECONDS"
   printf 'A 位取盘 %s…\n' "$tray"
   transfer "$pickup_config" "$tray" "$round_dir/pickup.log"
-  printf '导航至 B1 第 %s 槽…\n' "$slot"
-  navigate B1 "$place_config" "$round_dir/drive.csv" "$round_dir/stopped.json" "$round_dir/navigate.log"
+  printf '导航至 %s（%s）…\n' "$station" "${targets[i]}"
+  navigate "$station" "$place_config" "$round_dir/drive.csv" "$round_dir/stopped.json" "$round_dir/navigate.log"
   printf '修正停车位姿并放盘…\n'
   correct "$round_dir/stopped.json" "$round_dir/b1-corrected.yaml" "$place_config" "$round_dir/correction.log"
   transfer "$round_dir/b1-corrected.yaml" "$tray" "$round_dir/place.log"
-  printf 'B1,%s,%s\n' "$slot" "$tray" >> "$run_dir/occupied.csv"
+  printf '%s,%s,%s\n' "$station" "$slot" "$tray" >> "$run_dir/occupied.csv"
   if "$two_trays"; then
     printf '空车返回 A 位…\n'
     a_stopped="$round_dir/a-stopped.json"

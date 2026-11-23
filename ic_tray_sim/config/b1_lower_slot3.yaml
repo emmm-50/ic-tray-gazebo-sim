@@ -1,0 +1,23 @@
+mode: b1_place
+dock_xy: [1.49, 1.398]
+dock_tolerance:
+  x: [-0.005, 0.005]
+  y: [-0.005, 0.005]
+  yaw: [-0.010, 0.010]
+layout: artifacts/asset_sourcing/layout/slam/slam_workcell.sdf
+tray:
+  size: [0.3226, 0.136, 0.00635]
+  mass: 0.25
+travel_lift: 0.28
+elbow_sign: -1
+stow_yaw: -3.141592653589793
+stow: [-0.22, -0.15]
+placement:
+  tool: [0.53, -0.16, 0.329413]
+  approach_xy: [0.192, -0.16]
+  # Waypoints at travel_lift, before approaching the rack.
+  unfold_waypoints:
+    - [-1.5707963267948966, 0.0, 1.5707963267948966]
+    - [-2.004056524, 2.509850666, -0.505794142]
+  # Enter at tool height; clear the tray by 3 mm before exit.
+  release_lift: 0.003

@@ -25,10 +25,10 @@ def b1_waypoints(cfg, target):
     x, y, z = target['tool']
     ax, ay = b1_approach_xy(target)
     yaw = target.get('yaw', 0.0)
-    travel = TOOL_Z0 + cfg['travel_lift']
-    approach = solve(ax, ay, travel, yaw=yaw)
+    insert_z = z if target.get('release_lift') is not None else TOOL_Z0 + cfg['travel_lift']
+    approach = solve(ax, ay, insert_z, yaw=yaw)
     insert = [solve(ax + (x - ax) * i / 8, ay + (y - ay) * i / 8,
-                    travel, yaw=yaw) for i in range(1, 9)]
+                    insert_z, yaw=yaw) for i in range(1, 9)]
     return approach, insert, solve(x, y, z, yaw=yaw)
 
 def stow_joints(cfg):

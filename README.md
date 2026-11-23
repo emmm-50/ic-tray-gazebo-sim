@@ -132,7 +132,7 @@ bash tools/run_isolated.sh env ROS_DOMAIN_ID=182 GZ_PARTITION=ic_tray_integratio
 | 3 | `b1_place.yaml` | (1.49, 1.51) |
 | 4 | `b1_slot4.yaml` | (1.49, 1.54) |
 
-移动场景已在相邻槽摆放全尺寸托盘的条件下分别验证上层第 1–4 槽，记录位姿通过邻盘相交检查。各配置依赖对应停车姿态。槽 2 曾在偏东约 25 mm 的停车点算出自相交的轨迹，向西微调并重新筛查后通过实跑。槽 5 在槽 3 的名义停车位超出臂展，向东调整后的候选路径仍有侧板干涉。
+移动场景已在相邻槽摆放全尺寸托盘的条件下分别验证上层第 1–4 槽，记录位姿通过邻盘相交检查。各配置依赖对应停车姿态。上层第 5 槽超出 B1 标称停车位的臂展，移动演示使用 B2 停靠和单独的展开路径避开东侧板。上层第 5 槽和下层第 3 槽的目标选择及复现命令见[移动工位演示](mobile_workcell/README.zh-CN.md#b2-上层第-5-槽和-b1-下层第-3-槽)。
 
 仿真使用固定关节近似吸附，固定放盘场景从携盘状态开始。网格碰撞检查覆盖记录的仿真位姿采样。
 
@@ -148,4 +148,4 @@ bash tools/run_isolated.sh env ROS_DOMAIN_ID=182 GZ_PARTITION=ic_tray_integratio
 
 工位与托盘使用本项目基本体。传送台几何参考 [Gazebo 官方示例](https://github.com/gazebosim/gz-sim/blob/gz-sim8/examples/worlds/conveyor.sdf)（[Apache 2.0](https://github.com/gazebosim/gz-sim/blob/gz-sim8/LICENSE)）；[OSRF bookshelf](https://github.com/osrf/gazebo_models/blob/master/bookshelf/model.sdf)（[CC BY 3.0](https://github.com/osrf/gazebo_models/blob/master/LICENSE)）仅作尺寸和素材调研，未直接使用。接口参考 [ROS/Gazebo 版本对应](https://gazebosim.org/docs/harmonic/ros_installation/)、[gz_ros2_control](https://control.ros.org/jazzy/doc/gz_ros2_control/doc/index.html) 和 [DetachableJoint](https://gazebosim.org/api/sim/8/detachablejoints.html)。
 
-后续可完善下层槽位及其碰撞验证，并结合实际安装高度进行现场定位和取放联调。实机前需要实测模型、驱动限值、抓取及安全条件。
+后续可扩展其余下层槽位，并验证实时地图一致性及持续障碍下的绕行。现场联调要依据实测模型、安装高度、驱动限值、抓取及安全条件。

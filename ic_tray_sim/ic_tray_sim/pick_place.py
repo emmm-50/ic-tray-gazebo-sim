@@ -76,26 +76,44 @@ class Transfer(Node):
 
     def place_b1(self, target):
         """Place an attached tray using tool coordinates in the arm frame."""
+        station = self.cfg.get('station', 'B1')
         deadline = time.monotonic() + 8
         while self.state is None and time.monotonic() < deadline:
             rclpy.spin_once(self, timeout_sec=.1)
         if self.state != 'attached':
-            raise RuntimeError('B1 requires an already attached tray')
+            raise RuntimeError(f'{station} requires an already attached tray')
         approach, insert, placement = b1_waypoints(self.cfg, target)
-        unfold = target.get('unfold')
-        if unfold is not None:
-            unfold = [self.cfg['travel_lift'], *unfold]
-            self.move('B1 unfold', unfold)
-        self.move('B1 approach', approach)
-        self.move('B1 insert', *insert)
-        self.move('B1 lower', placement)
+        travel_lift = self.cfg['travel_lift']
+        unfold_angles = target.get('unfold_waypoints')
+        if unfold_angles is None:
+            legacy_unfold = target.get('unfold')
+            unfold_angles = [legacy_unfold] if legacy_unfold is not None else []
+        unfold = [[travel_lift, *angles] for angles in unfold_angles]
+        release_lift = target.get('release_lift')
+        for waypoint in unfold:
+            self.move(f'{station} unfold', waypoint)
+        if release_lift is not None:
+            # The lower level needs the entire tray outside the rack before lowering.
+            high_approach = [travel_lift, *approach[1:]]
+            self.move(f'{station} approach high', high_approach)
+        self.move(f'{station} approach', approach)
+        self.move(f'{station} insert', *insert)
+        if release_lift is None:
+            self.move(f'{station} lower', placement)
         self.suction(False)
-        self.move('B1 lift tool', insert[-1])
-        self.move('B1 retreat', approach)
-        if unfold is not None:
-            self.move('B1 fold', unfold)
-            self.move('B1 stow empty', stow_joints(self.cfg))
-        self.get_logger().info('B1 placement complete')
+        if release_lift is None:
+            self.move(f'{station} lift tool', insert[-1])
+            self.move(f'{station} retreat', approach)
+        else:
+            raised = [[q[0] + release_lift, *q[1:]] for q in [approach, *insert]]
+            self.move(f'{station} lift tool', raised[-1])
+            self.move(f'{station} retreat', *reversed(raised[:-1]))
+            self.move(f'{station} lift outside rack', high_approach)
+        for waypoint in reversed(unfold):
+            self.move(f'{station} fold', waypoint)
+        if unfold:
+            self.move(f'{station} stow empty', stow_joints(self.cfg))
+        self.get_logger().info(f'{station} placement complete')
 
     def run(self):
         if not self.client.wait_for_server(timeout_sec=30):

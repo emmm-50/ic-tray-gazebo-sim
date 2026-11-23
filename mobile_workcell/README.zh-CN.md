@@ -180,6 +180,23 @@ bash mobile_workcell/run.sh demo --two-trays
 
 两盘演示在固定仿真场景内使用 SDF 障碍图规划。首轮闭环后累计的 SLAM 占据图曾在 A 出站路径产生虚假占据。两盘演示仍通过实时激光与 SLAM 配准得到工作区位姿，正向行驶时继续用实时扫描停车和续行。A 位倒车沿固定取盘通道，使用 SDF 验证净空。
 
+#### B2 上层第 5 槽和 B1 下层第 3 槽
+
+```bash
+bash mobile_workcell/run.sh demo --headless --target b2-upper5
+bash mobile_workcell/run.sh demo --headless --target b1-lower3
+bash mobile_workcell/run.sh demo --headless --target b2-upper5 --target b1-lower3
+```
+
+单个 `--target` 放完盘后结束。两个不同目标共用同一仿真场景，按命令行顺序搬运，每轮结束后空车返回 A。两条新轨迹均使用 SDF 障碍图和实时激光配准位姿，停车后补偿工具目标与进槽路径。
+
+| 目标 | 名义底盘中心 (m)，车头朝 +Y | 放盘轨迹 |
+| --- | --- | --- |
+| B2 上层第 5 槽 | (1.81, 1.51) | 经货架前的等待线正向靠站，使用三个展开中间点避开东侧板，释放后逆序收拢 |
+| B1 下层第 3 槽 | (1.49, 1.398) | 在货架外降低，水平进槽；释放后小幅抬起工具，沿原水平线退到货架外再升高 |
+
+下层放盘中心比上层第 3 槽前移约 12 mm。下层上方是上层板底面，轨迹须保留架外下降和水平退出动作。两站切换的搬运演示经 A 完成补盘。若单步测试 B2 导航，可给 `navigate.py` 指定 `--destination B2`，其默认配置为 `b2_slot5.yaml`。
+
 #### 分步运行
 
 本机固定场景下，导航将出发时 SLAM Toolbox 发布的 `/map` 占据格叠加到 SDF 的二维障碍图。A 位起点取自底盘模型，倒车净空用合并后的障碍检查，驶出后用按底盘外形膨胀的障碍图做 A* 规划。行车用 `workcell → map → odom → base_link` 闭环跟踪。激光配准从同一份 SDF 几何中选取激光高度处的截面，在检测到明显漂移时更新 `workcell → map`。
