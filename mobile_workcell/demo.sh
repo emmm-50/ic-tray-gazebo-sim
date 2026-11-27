@@ -9,9 +9,13 @@ cd "$project_dir"
 headless=false
 two_trays=false
 nav2=false
+vision_pickup=false
+empty_pickup=false
+tray_offset=()
 targets=()
 usage() {
   printf 'Usage: bash mobile_workcell/run.sh demo [--headless] [--nav2] [--two-trays | --target TARGET [--target TARGET]]\n'
+  printf '       [--vision-pickup [--tray-offset DX DY YAW | --empty-pickup]]\n'
   printf 'Targets: b1-upper2, b1-upper3, b2-upper5, b1-lower3\n'
 }
 while (($#)); do
@@ -19,6 +23,12 @@ while (($#)); do
     --headless) headless=true ;;
     --two-trays) two_trays=true ;;
     --nav2) nav2=true ;;
+    --vision-pickup) vision_pickup=true ;;
+    --empty-pickup) empty_pickup=true ;;
+    --tray-offset)
+      if (($# < 4)); then usage >&2; exit 2; fi
+      tray_offset=(--tray-offset "$2" "$3" "$4")
+      shift 3 ;;
     --target)
       if (($# < 2)); then usage >&2; exit 2; fi
       targets+=("$2")
@@ -28,6 +38,15 @@ while (($#)); do
   esac
   shift
 done
+
+if "$empty_pickup" && { ! "$vision_pickup" || ((${#tray_offset[@]})); }; then
+  usage >&2
+  exit 2
+fi
+if ((${#tray_offset[@]})) && ! "$vision_pickup"; then
+  usage >&2
+  exit 2
+fi
 
 if "$two_trays"; then
   if ((${#targets[@]})); then usage >&2; exit 2; fi
@@ -92,6 +111,10 @@ bash tools/run_isolated.sh colcon --log-base "$run_dir/colcon" build \
 sim_args=(sim --integration)
 if "$headless"; then sim_args+=(--headless); fi
 if "$two_trays"; then sim_args+=(--two-trays); fi
+refill_args=()
+if "$vision_pickup"; then refill_args=(--vision-pickup "${tray_offset[@]}"); fi
+sim_args+=("${refill_args[@]}")
+if "$empty_pickup"; then sim_args+=(--empty-pickup); fi
 start "$run_dir/sim.log" bash mobile_workcell/run.sh "${sim_args[@]}"
 sim_pid="${pids[-1]}"
 if "$nav2"; then
@@ -105,11 +128,11 @@ else
 fi
 align_pid="${pids[-1]}"
 
-printf '等待托盘生成与定位…\n'
+printf '等待仿真场景与定位…\n'
 # The arm and chassis are in the world SDF; the only create action spawns the tray.
 deadline=$((SECONDS + 90))
-until grep -Fq 'Entity creation successful' "$run_dir/sim.log" 2>/dev/null && \
-      grep -Fq 'workcell_base=' "$run_dir/align.log" 2>/dev/null; do
+until grep -Fq 'workcell_base=' "$run_dir/align.log" 2>/dev/null && \
+      { "$empty_pickup" || grep -Fq 'Entity creation successful' "$run_dir/sim.log" 2>/dev/null; }; do
   for pid in "$sim_pid" "$mapping_pid" "$align_pid"; do
     if ! kill -0 "$pid" 2>/dev/null; then
       printf '演示组件提前退出，请检查 %s\n' "$run_dir" >&2
@@ -124,7 +147,7 @@ until grep -Fq 'Entity creation successful' "$run_dir/sim.log" 2>/dev/null && \
 done
 
 task_dir="$project_dir/ic_tray_sim/config"
-pickup_config="$task_dir/a_pickup.yaml"
+nominal_pickup_config="$task_dir/a_pickup.yaml"
 layout="$project_dir/artifacts/asset_sourcing/layout/slam/slam_workcell.sdf"
 planning_args=()
 nav_python=python
@@ -148,8 +171,10 @@ correct() {
 }
 
 transfer() {
+  local config="$1" tray="$2" log="$3"
+  shift 3
   bash mobile_workcell/run.sh ros run ic_tray_sim pick_place --ros-args \
-    -p task_config:="$1" -p tray_name:="$2" |& tee "$3"
+    -p task_config:="$config" -p tray_name:="$tray" "$@" |& tee "$log"
 }
 
 trays=(tray)
@@ -161,18 +186,25 @@ for i in "${!trays[@]}"; do
   station="${stations[i]}"
   slot="${slots[i]}"
   place_config="$task_dir/${place_configs[i]}"
+  pickup_config="$nominal_pickup_config"
   round_dir="$run_dir"
   if ((i > 0)); then
     round_dir="$run_dir/round-$((i + 1))"
     mkdir -p "$round_dir"
-    correct "$a_stopped" "$round_dir/a-corrected.yaml" "$pickup_config" "$round_dir/a-correction.log"
-    pickup_config="$round_dir/a-corrected.yaml"
+    if ! "$vision_pickup"; then
+      pickup_config="$round_dir/a-corrected.yaml"
+      correct "$a_stopped" "$pickup_config" "$nominal_pickup_config" "$round_dir/a-correction.log"
+    fi
     bash tools/run_isolated.sh env GZ_PARTITION="$IC_TRAY_MOBILE_GZ_PARTITION" GZ_IP=127.0.0.1 \
-      python "$mobile_dir/integration.py" "$tray" |& tee "$round_dir/refill.log"
+      python "$mobile_dir/integration.py" "$tray" "${refill_args[@]}" |& tee "$round_dir/refill.log"
   fi
   started="$SECONDS"
   printf 'A 位取盘 %s…\n' "$tray"
-  transfer "$pickup_config" "$tray" "$round_dir/pickup.log"
+  pickup_args=()
+  if "$vision_pickup"; then
+    pickup_args=(-p vision_pickup:=true -p vision_output:="$round_dir")
+  fi
+  transfer "$pickup_config" "$tray" "$round_dir/pickup.log" "${pickup_args[@]}"
   printf '导航至 %s（%s）…\n' "$station" "${targets[i]}"
   navigate "$station" "$place_config" "$round_dir/drive.csv" "$round_dir/stopped.json" "$round_dir/navigate.log"
   printf '修正停车位姿并放盘…\n'

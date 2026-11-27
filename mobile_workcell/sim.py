@@ -11,6 +11,7 @@ from launch.events import Shutdown
 from launch_ros.actions import Node
 
 from world import write_world
+from pickup_camera import CAMERA_POSE, OPTICAL_FRAME, optical_quaternion
 
 
 def main():
@@ -21,7 +22,12 @@ def main():
     parser.add_argument("--two-trays", action="store_true", help="Enable refill with a second tray in integration mode")
     parser.add_argument("--initial-pose", type=float, nargs=3, metavar=("X", "Y", "YAW"),
                         help="Spawn the mobile base at a known alternate pose")
+    parser.add_argument("--vision-pickup", action="store_true")
+    parser.add_argument("--empty-pickup", action="store_true")
+    parser.add_argument("--tray-offset", type=float, nargs=3, default=(0, 0, 0), metavar=("DX", "DY", "YAW"))
     args = parser.parse_args()
+    if not args.integration and (args.vision_pickup or args.empty_pickup or any(args.tray_offset)):
+        parser.error("pickup options require --integration")
     if args.integration and args.initial_pose is not None:
         parser.error("--initial-pose is for the standalone mobile base")
 
@@ -31,7 +37,7 @@ def main():
             from integration import build
             from ic_tray_sim.launch_support import suction_bridge, arm_controllers, tray_after_controllers
             tray_names = ('tray', 'tray_2') if args.two_trays else ('tray',)
-            world, xml, tray_sdf, tray_xyz = build(run_dir, tray_names=tray_names)
+            world, xml, tray_sdf, tray_xyz = build(run_dir, tray_names=tray_names, vision_pickup=args.vision_pickup, tray_offset=args.tray_offset)
         else:
             write_world(world, args.initial_pose)
         gz_args = ["gz", "sim", "-r", "-v", "3"]
@@ -76,12 +82,29 @@ def main():
             )
             suction = suction_bridge(tray_names=tray_names)
             controllers = arm_controllers()
-            tray_handler = tray_after_controllers(controllers, tray_sdf, tray_xyz)
-            actions.extend([
-                publisher, suction,
-                tray_handler,
-                controllers,
-            ])
+            tray_handler = tray_after_controllers(controllers, tray_sdf, tray_xyz, yaw=args.tray_offset[2] if args.tray_offset[2] else None)
+            actions.extend([publisher, suction])
+            if not args.empty_pickup:
+                actions.append(tray_handler)
+            actions.append(controllers)
+            if args.vision_pickup:
+                import yaml
+                bridge_config = Path(run_dir) / 'camera_bridge.yaml'
+                bridge_config.write_text(yaml.safe_dump([
+                    {'ros_topic_name': topic, 'gz_topic_name': topic,
+                     'ros_type_name': ros_type, 'gz_type_name': gz_type,
+                     'direction': 'GZ_TO_ROS', 'qos_profile': 'SENSOR_DATA'}
+                    for topic, ros_type, gz_type in [
+                        ('/pickup_camera/image_raw', 'sensor_msgs/msg/Image', 'gz.msgs.Image'),
+                        ('/pickup_camera/camera_info', 'sensor_msgs/msg/CameraInfo', 'gz.msgs.CameraInfo')]]))
+                actions.extend([
+                    Node(package='ros_gz_bridge', executable='parameter_bridge', name='pickup_camera_bridge',
+                         parameters=[{'config_file': str(bridge_config), 'override_frame_id': OPTICAL_FRAME}], output='screen'),
+                    Node(package='tf2_ros', executable='static_transform_publisher', name='pickup_camera_transform',
+                         arguments=['--x', str(CAMERA_POSE[0]), '--y', str(CAMERA_POSE[1]), '--z', str(CAMERA_POSE[2]),
+                                    *sum(([flag, str(value)] for flag, value in zip(('--qx', '--qy', '--qz', '--qw'), optical_quaternion())), []),
+                                    '--frame-id', 'base_link', '--child-frame-id', OPTICAL_FRAME], output='screen'),
+                ])
         service.include_launch_description(LaunchDescription(actions))
         return service.run()
 

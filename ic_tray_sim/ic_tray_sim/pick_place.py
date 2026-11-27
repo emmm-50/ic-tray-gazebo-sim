@@ -25,6 +25,8 @@ class Transfer(Node):
         with open(self.get_parameter('task_config').value, encoding='utf-8') as f:
             self.cfg = yaml.safe_load(f)
         self.declare_parameter('tray_name', 'tray')
+        self.declare_parameter('vision_pickup', False)
+        self.declare_parameter('vision_output', '')
         topic = suction_topic(self.get_parameter('tray_name').value)
         self.client = ActionClient(self, FollowJointTrajectory, '/arm_controller/follow_joint_trajectory')
         self.attach = self.create_publisher(Empty, topic + '/attach', 10)
@@ -126,8 +128,19 @@ class Transfer(Node):
         p = c['pickup']; t = c['tray']
         gap = c['suction_gap']; travel = TOOL_Z0 + c['travel_lift']
         pick_z = p['surface'] + t['size'][2] + gap
-        pickup = solve_task(p['x'], p['y'], pick_z, yaw=p.get('yaw', 0.0))
-        pickup_approach = solve_task(p['x'], p['y'], travel, yaw=p.get('yaw', 0.0))
+        use_vision = c.get('mode') == 'a_pickup' and self.get_parameter('vision_pickup').value
+        if use_vision:
+            from .pickup_vision import PickupVision
+            self.get_logger().info('Locating A pickup tray from camera')
+            vision = PickupVision(self)
+            try:
+                x, y, _, yaw = vision.locate(pick_z, self.get_parameter('vision_output').value)
+            finally:
+                vision.close()
+        else:
+            x, y, yaw = p['x'], p['y'], p.get('yaw', 0.0)
+        pickup = solve_task(x, y, pick_z, yaw=yaw)
+        pickup_approach = solve_task(x, y, travel, yaw=yaw)
         if c.get('mode') == 'a_pickup':
             stow = stow_joints(c)
         else:
@@ -137,7 +150,7 @@ class Transfer(Node):
             placement = solve_task(s['x'], s['y'], place_z)
         self.get_logger().info('Release startup joint, then descend to pickup')
         self.suction(False)
-        if p.get('approach_from_stow', False):
+        if use_vision or p.get('approach_from_stow', False):
             self.move('pickup approach', pickup_approach)
         self.move('pickup', pickup)
         self.suction(True)

@@ -180,6 +180,19 @@ bash mobile_workcell/run.sh demo --two-trays
 
 两盘演示在固定仿真场景内使用 SDF 障碍图规划。首轮闭环后累计的 SLAM 占据图曾在 A 出站路径产生虚假占据。两盘演示仍通过实时激光与 SLAM 配准得到工作区位姿，正向行驶时继续用实时扫描停车和续行。A 位倒车沿固定取盘通道，使用 SDF 验证净空。
 
+#### A 位视觉取盘
+
+在已创建的项目 Conda 环境内安装 ArUco 检测所需的 OpenCV，然后启动移动演示。
+
+```bash
+bash tools/run_isolated.sh python -m pip install --no-deps 'opencv-python-headless==4.13.0.90'
+bash mobile_workcell/run.sh demo --headless --nav2 --vision-pickup
+```
+
+Gazebo 车载相机经 ROS 发布 `/pickup_camera/image_raw` 和 `/pickup_camera/camera_info`。程序从托盘顶面的 80 mm ArUco 标记解算位姿，再按图像时间戳用 TF 转到臂基座 `base_footprint`。腕端仍在距托盘中心 90 mm 的吸附点抓取，并按标记朝向调整腕端角度。下降高度沿用固定取料台面高度。B 位继续使用停车后修正的放盘轨迹。
+
+`--tray-offset DX DY YAW` 可以改变每轮上料时的世界坐标偏移和朝向，单位为米和弧度。`--empty-pickup` 用于验证缺料退出。10 秒内找不到有效标记时，本轮取盘在机械臂运动和吸附控制前终止。每次成功定位会在对应轮次日志下保存 `pickup_image.png` 和 `pickup_vision.json`，后者包含图像时戳、估计位姿、工具目标和重投影误差。当前视觉流程用于停止在取料台上的带标记托盘。吸附仍由 Gazebo 固定关节近似。
+
 #### B2 上层第 5 槽和 B1 下层第 3 槽
 
 ```bash
