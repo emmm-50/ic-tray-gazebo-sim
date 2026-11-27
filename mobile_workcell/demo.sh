@@ -14,9 +14,9 @@ empty_pickup=false
 tray_offset=()
 targets=()
 usage() {
-  printf 'Usage: bash mobile_workcell/run.sh demo [--headless] [--nav2] [--two-trays | --target TARGET [--target TARGET]]\n'
+  printf 'Usage: bash mobile_workcell/run.sh demo [--headless] [--nav2] [--two-trays | --target TARGET ...]\n'
   printf '       [--vision-pickup [--tray-offset DX DY YAW | --empty-pickup]]\n'
-  printf 'Targets: b1-upper2, b1-upper3, b2-upper5, b1-lower3\n'
+  printf 'Targets: b1-upper1, b1-upper2, b1-upper3, b1-upper4, b2-upper5, b1-lower3\n'
 }
 while (($#)); do
   case "$1" in
@@ -53,20 +53,19 @@ if "$two_trays"; then
   targets=(b1-upper3 b1-upper2)
 elif ((${#targets[@]} == 0)); then
   targets=(b1-upper3)
-elif ((${#targets[@]} == 2)); then
-  if [[ "${targets[0]}" == "${targets[1]}" ]]; then usage >&2; exit 2; fi
-  two_trays=true
-elif ((${#targets[@]} > 2)); then
-  usage >&2
-  exit 2
 fi
 stations=()
 slots=()
 place_configs=()
+seen_targets=()
 for target in "${targets[@]}"; do
+  if [[ " ${seen_targets[*]-} " == *" $target "* ]]; then usage >&2; exit 2; fi
+  seen_targets+=("$target")
   case "$target" in
+    b1-upper1) stations+=(B1); slots+=(1); place_configs+=(b1_slot1.yaml) ;;
     b1-upper2) stations+=(B1); slots+=(2); place_configs+=(b1_slot2.yaml) ;;
     b1-upper3) stations+=(B1); slots+=(3); place_configs+=(b1_place.yaml) ;;
+    b1-upper4) stations+=(B1); slots+=(4); place_configs+=(b1_slot4.yaml) ;;
     b2-upper5) stations+=(B2); slots+=(5); place_configs+=(b2_slot5.yaml) ;;
     b1-lower3) stations+=(B1); slots+=(lower-3); place_configs+=(b1_lower_slot3.yaml) ;;
     *) usage >&2; exit 2 ;;
@@ -110,7 +109,7 @@ bash tools/run_isolated.sh colcon --log-base "$run_dir/colcon" build \
 
 sim_args=(sim --integration)
 if "$headless"; then sim_args+=(--headless); fi
-if "$two_trays"; then sim_args+=(--two-trays); fi
+if ((${#targets[@]} > 1)); then sim_args+=(--tray-count "${#targets[@]}"); fi
 refill_args=()
 if "$vision_pickup"; then refill_args=(--vision-pickup "${tray_offset[@]}"); fi
 sim_args+=("${refill_args[@]}")
@@ -154,7 +153,7 @@ nav_python=python
 if "$nav2"; then
   nav_python=nav2-python
   planning_args+=(--nav2)
-elif "$two_trays" || [[ "${targets[0]}" == b2-upper5 || "${targets[0]}" == b1-lower3 ]]; then
+elif ((${#targets[@]} > 1)) || [[ "${targets[0]}" == b2-upper5 || "${targets[0]}" == b1-lower3 ]]; then
   planning_args+=(--static-layout)
 fi
 
@@ -178,7 +177,7 @@ transfer() {
 }
 
 trays=(tray)
-if "$two_trays"; then trays+=(tray_2); fi
+for ((i = 2; i <= ${#targets[@]}; i++)); do trays+=("tray_$i"); done
 printf 'station,slot,tray\n' > "$run_dir/occupied.csv"
 printf 'tray,wall_seconds\n' > "$run_dir/rounds.csv"
 for i in "${!trays[@]}"; do
@@ -211,7 +210,7 @@ for i in "${!trays[@]}"; do
   correct "$round_dir/stopped.json" "$round_dir/b1-corrected.yaml" "$place_config" "$round_dir/correction.log"
   transfer "$round_dir/b1-corrected.yaml" "$tray" "$round_dir/place.log"
   printf '%s,%s,%s\n' "$station" "$slot" "$tray" >> "$run_dir/occupied.csv"
-  if "$two_trays"; then
+  if ((${#targets[@]} > 1)); then
     printf '空车返回 A 位…\n'
     a_stopped="$round_dir/a-stopped.json"
     navigate A "$place_config" "$round_dir/return-drive.csv" "$a_stopped" "$round_dir/return.log"
