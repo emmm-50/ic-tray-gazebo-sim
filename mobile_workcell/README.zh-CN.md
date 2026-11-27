@@ -184,7 +184,7 @@ bash mobile_workcell/run.sh demo --two-trays
 bash mobile_workcell/run.sh demo --headless --nav2 --target b1-upper3 --target b1-upper2 --target b1-upper1
 ```
 
-可选目标为 `b1-upper1`、`b1-upper2`、`b1-upper3`、`b1-upper4`、`b2-upper5` 和 `b1-lower3`。每轮放盘后返 A，再按下一目标补盘；每个目标只能出现一次。多盘连续运行的安全间隙取决于实际顺序、停车和已放盘位姿，需针对该顺序进行仿真验收。单独启动集成场景时可使用 `sim --integration --tray-count N` 配置 N 个托盘的吸附接口，初始只生成第一盘。
+上层可选 `b1-upper1`、`b1-upper2`、`b1-upper3`、`b1-upper4` 和 `b2-upper5`，下层可选 `b1-lower1`、`b1-lower2`、`b1-lower3`、`b1-lower4` 和 `b2-lower5`。每轮放盘后返 A，再按下一目标补盘；每个目标只能出现一次。多盘连续运行的安全间隙取决于实际顺序、停车和已放盘位姿，需针对该顺序进行仿真验收。单独启动集成场景时可使用 `sim --integration --tray-count N` 配置 N 个托盘的吸附接口，初始只生成第一盘。
 
 上述三盘顺序在 Gazebo 已完成三次放盘和返 A，六次真值停车均在工位容差内。相邻盘最终横向间隙为 24.14 mm 和 23.83 mm。在 11,091 个轨迹采样帧中只检测到托盘与取料台、层板的支撑接触。上层第 4 槽也已完成一次独立 Nav2 放盘。
 
@@ -203,22 +203,32 @@ Gazebo 车载相机经 ROS 发布 `/pickup_camera/image_raw` 和 `/pickup_camera
 
 `--tray-offset DX DY YAW` 可以改变每轮上料时的世界坐标偏移和朝向，单位为米和弧度。`--empty-pickup` 用于验证缺料退出。10 秒内找不到有效标记时，本轮取盘在机械臂运动和吸附控制前终止。每次成功定位会在对应轮次日志下保存 `pickup_image.png` 和 `pickup_vision.json`，后者包含图像时戳、估计位姿、工具目标和重投影误差。当前视觉流程用于停止在取料台上的带标记托盘。吸附仍由 Gazebo 固定关节近似。
 
-#### B2 上层第 5 槽和 B1 下层第 3 槽
+#### B2 上层第 5 槽和下层各槽
 
 ```bash
 bash mobile_workcell/run.sh demo --headless --target b2-upper5
+bash mobile_workcell/run.sh demo --headless --nav2 --target b1-lower1
+bash mobile_workcell/run.sh demo --headless --nav2 --target b1-lower2
 bash mobile_workcell/run.sh demo --headless --target b1-lower3
+bash mobile_workcell/run.sh demo --headless --nav2 --target b1-lower4
+bash mobile_workcell/run.sh demo --headless --nav2 --target b2-lower5
 bash mobile_workcell/run.sh demo --headless --target b2-upper5 --target b1-lower3
 ```
 
-单个 `--target` 放完盘后结束。多个不同目标共用同一仿真场景，按命令行顺序搬运，每轮结束后空车返回 A。两条新轨迹均使用 SDF 障碍图和实时激光配准位姿，停车后补偿工具目标与进槽路径。
+单个 `--target` 放完盘后结束。多个不同目标共用同一仿真场景，按命令行顺序搬运，每轮结束后空车返回 A。这些轨迹均使用 SDF 障碍图和实时激光配准位姿，停车后补偿工具目标与进槽路径。
 
 | 目标 | 名义底盘中心 (m)，车头朝 +Y | 放盘轨迹 |
 | --- | --- | --- |
 | B2 上层第 5 槽 | (1.81, 1.51) | 经货架前的等待线正向靠站，使用三个展开中间点避开东侧板，释放后逆序收拢 |
+| B1 下层第 1 槽 | (1.17, 1.398) | 沿用下层第 3 槽进退路径，停车点西移 0.32 m |
+| B1 下层第 2 槽 | (1.33, 1.398) | 沿用下层第 3 槽进退路径，停车点西移 0.16 m |
 | B1 下层第 3 槽 | (1.49, 1.398) | 在货架外降低，水平进槽；释放后小幅抬起工具，沿原水平线退到货架外再升高 |
+| B1 下层第 4 槽 | (1.65, 1.398) | 用 B2 上层的三个高位展开点连接下层进退路径 |
+| B2 下层第 5 槽 | (1.81, 1.398) | 从等待线直靠，通过 B2 上层的三个展开点和架外高位接近点，再接下层进退路径 |
 
-下层放盘中心比上层第 3 槽前移约 12 mm。下层上方是上层板底面，轨迹须保留架外下降和水平退出动作。两站切换的搬运演示经 A 完成补盘。若单步测试 B2 导航，可给 `navigate.py` 指定 `--destination B2`，其默认配置为 `b2_slot5.yaml`。
+下层放盘中心比相应上层槽位前移约 12 mm。下层上方是上层板底面，轨迹须保留架外下降和水平退出动作。两站切换的搬运演示经 A 完成补盘。单步测试 B2 下层时，给 `navigate.py` 指定 `--destination B2` 和 `--config ic_tray_sim/config/b2_lower_slot5.yaml`。
+
+下层第 1、2 槽分别在五个全尺寸邻盘的场景中验证。下层第 4、5 槽分别在其余九槽都有全尺寸邻盘的场景中验证。托盘释放后均落在目标层板上，轨迹抽样只发现预期的支撑接触。第 1 槽按西侧板的碰撞抽样收紧了停车容差，复跑时携盘到侧板最小约 4.90 mm。第 5 槽携盘到侧板最小约 6.65 mm，各槽腕部到上层板最窄约 1.09 mm。净距以记录的几何、停车位姿和采样时刻为准。
 
 #### Nav2 开阔区导航
 

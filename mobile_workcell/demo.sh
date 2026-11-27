@@ -16,7 +16,8 @@ targets=()
 usage() {
   printf 'Usage: bash mobile_workcell/run.sh demo [--headless] [--nav2] [--two-trays | --target TARGET ...]\n'
   printf '       [--vision-pickup [--tray-offset DX DY YAW | --empty-pickup]]\n'
-  printf 'Targets: b1-upper1, b1-upper2, b1-upper3, b1-upper4, b2-upper5, b1-lower3\n'
+  printf 'Targets: b1-upper1, b1-upper2, b1-upper3, b1-upper4, b2-upper5\n'
+  printf '         b1-lower1, b1-lower2, b1-lower3, b1-lower4, b2-lower5\n'
 }
 while (($#)); do
   case "$1" in
@@ -67,7 +68,11 @@ for target in "${targets[@]}"; do
     b1-upper3) stations+=(B1); slots+=(3); place_configs+=(b1_place.yaml) ;;
     b1-upper4) stations+=(B1); slots+=(4); place_configs+=(b1_slot4.yaml) ;;
     b2-upper5) stations+=(B2); slots+=(5); place_configs+=(b2_slot5.yaml) ;;
+    b1-lower1) stations+=(B1); slots+=(lower-1); place_configs+=(b1_lower_slot1.yaml) ;;
+    b1-lower2) stations+=(B1); slots+=(lower-2); place_configs+=(b1_lower_slot2.yaml) ;;
     b1-lower3) stations+=(B1); slots+=(lower-3); place_configs+=(b1_lower_slot3.yaml) ;;
+    b1-lower4) stations+=(B1); slots+=(lower-4); place_configs+=(b1_lower_slot4.yaml) ;;
+    b2-lower5) stations+=(B2); slots+=(lower-5); place_configs+=(b2_lower_slot5.yaml) ;;
     *) usage >&2; exit 2 ;;
   esac
 done
@@ -153,7 +158,7 @@ nav_python=python
 if "$nav2"; then
   nav_python=nav2-python
   planning_args+=(--nav2)
-elif ((${#targets[@]} > 1)) || [[ "${targets[0]}" == b2-upper5 || "${targets[0]}" == b1-lower3 ]]; then
+elif ((${#targets[@]} > 1)) || [[ "${targets[0]}" == b2-upper5 || "${targets[0]}" == b1-lower* || "${targets[0]}" == b2-lower5 ]]; then
   planning_args+=(--static-layout)
 fi
 

@@ -1,0 +1,23 @@
+mode: b1_place
+station: B1
+dock_xy: [1.65, 1.398]
+dock_tolerance:
+  x: [-0.005, 0.005]
+  y: [-0.005, 0.005]
+  yaw: [-0.010, 0.010]
+layout: artifacts/asset_sourcing/layout/slam/slam_workcell.sdf
+tray:
+  size: [0.3226, 0.136, 0.00635]
+  mass: 0.25
+travel_lift: 0.28
+elbow_sign: -1
+stow_yaw: -3.141592653589793
+stow: [-0.22, -0.15]
+placement:
+  tool: [0.53, -0.16, 0.329413]
+  approach_xy: [0.192, -0.16]
+  unfold_waypoints:
+    - [-2.2469093, 1.5968638, 1.7100499]
+    - [-1.9990309, 2.2216263, 1.3584186]
+    - [-1.1798660, 1.6877148, -0.6146732]
+  release_lift: 0.003
