@@ -11,27 +11,14 @@ from geometry_msgs.msg import TransformStamped
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSProfile, DurabilityPolicy, ReliabilityPolicy
 from rclpy.time import Time
-from scipy.optimize import least_squares
 from sensor_msgs.msg import LaserScan
 from nav_msgs.msg import OccupancyGrid
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from tf2_ros import Buffer, TransformBroadcaster, TransformException, TransformListener
 
-from layout_geometry import amr_start, boxes, pose, navigation_boxes
-
-
-def rotate(xy, yaw):
-    c, s = math.cos(yaw), math.sin(yaw)
-    return xy @ np.array([[c, s], [-s, c]])
-
-
-def compose(parent, child):
-    return np.r_[parent[:2] + rotate(child[:2], parent[2]), parent[2] + child[2]]
-
-
-def inverse(pose):
-    return np.r_[rotate(-pose[:2], -pose[2]), -pose[2]]
+from layout_geometry import amr_start, pose, navigation_boxes
+from scan_match import ScanMatcher, compose, inverse
 
 
 def xy_yaw(transform):
@@ -40,35 +27,19 @@ def xy_yaw(transform):
                                          1 - 2 * (q.y * q.y + q.z * q.z))])
 
 
-def reference_segments(sdf, height):
-    segments = []
-    for name in ('warehouse_perimeter', 'fixed_island', 'west_landmark_cabinet', 'ic_tray_rack_metal'):
-        for x, y, z, yaw, (sx, sy, sz), _ in boxes(sdf, {name}):
-            if abs(z - height) > sz / 2:
-                continue
-            corners = np.array([[-sx, -sy], [sx, -sy], [sx, sy], [-sx, sy]]) / 2
-            corners = np.array([x, y]) + rotate(corners, yaw)
-            segments.extend(zip(corners, np.roll(corners, -1, axis=0)))
-    return np.array(segments)
-
-
 class Alignment(Node):
-    def __init__(self, layout, amr, fixed_map=False, initial_pose=None):
+    def __init__(self, layout, amr, fixed_map=False, initial_pose=None, pose_only=False):
         super().__init__('workcell_slam_alignment')
         self.start = np.array(initial_pose if initial_pose is not None else amr_start(amr))
         self.fixed_map = fixed_map
         self.last_fit = None
-        if fixed_map:
+        if fixed_map and not pose_only:
             qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL,
                              reliability=ReliabilityPolicy.RELIABLE)
             self.map_publisher = self.create_publisher(OccupancyGrid, '/map', qos)
             self.publish_map(layout)
         laser = pose(amr.find(".//sensor[@name='laser']"))
-        self.laser_offset = np.array([laser[0], laser[1], laser[3]])
-        segments = reference_segments(layout, laser[2])
-        self.starts = segments[:, 0]
-        self.vectors = segments[:, 1] - self.starts
-        self.lengths_squared = np.sum(self.vectors ** 2, axis=1)
+        self.matcher = ScanMatcher(layout, laser)
         self.workcell_from_odom = None
         self.workcell_from_map = None
         self.buffer = Buffer()
@@ -136,14 +107,6 @@ class Alignment(Node):
                 f'{source}match={len(points)} median={residual:.4f} m'
             )
 
-    def distances(self, base_pose, points):
-        laser_pose = compose(base_pose, self.laser_offset)
-        points = laser_pose[:2] + rotate(points, laser_pose[2])
-        offsets = points[:, None] - self.starts
-        fraction = np.sum(offsets * self.vectors, axis=2) / self.lengths_squared
-        delta = offsets - np.clip(fraction, 0, 1)[:, :, None] * self.vectors
-        return np.sqrt(np.min(np.sum(delta ** 2, axis=2), axis=1))
-
     def align(self):
         scan = self.scan
         if scan is None:
@@ -161,39 +124,28 @@ class Alignment(Node):
             self.workcell_from_odom = compose(self.start, inverse(odom_base))
         seed = compose(self.workcell_from_odom, odom_base)
 
-        ranges = np.array(scan.ranges)
-        angles = scan.angle_min + np.arange(len(ranges)) * scan.angle_increment
-        # Discard short returns from the carried equipment and the adjacent conveyor.
-        valid = (ranges > 0.45) & (ranges < scan.range_max)
-        points = ranges[valid, None] * np.column_stack((np.cos(angles[valid]), np.sin(angles[valid])))
-        points = points[::2]
-        points = points[self.distances(seed, points) < 0.16]
-        if len(points) < 24:
+        result = self.matcher.fit(scan, seed)
+        if result is None:
             self.reuse_fit(stamp)
             return
-        fit = least_squares(self.distances, seed, args=(points,), diff_step=1e-5,
-                            loss='soft_l1', f_scale=0.008, max_nfev=18)
-        residual = float(np.median(self.distances(fit.x, points)))
-        if residual > 0.022 or np.linalg.svd(fit.jac, compute_uv=False)[-1] < 1.0:
-            self.reuse_fit(stamp)
-            return
-        self.workcell_from_odom = compose(fit.x, inverse(odom_base))
+        fitted, points, residual = result
+        self.workcell_from_odom = compose(fitted, inverse(odom_base))
         if self.fixed_map:
             self.last_fit = stamp.nanoseconds
             self.broadcast_odom(stamp)
-            self.report_fit(stamp, fit.x, points, residual)
+            self.report_fit(stamp, fitted, points, residual)
             return
         # Keep the current registration while SLAM agrees with the lidar fit.
         # Re-anchor on observable drift, including discontinuous SLAM corrections.
         if self.workcell_from_map is not None:
             predicted = compose(self.workcell_from_map, map_base)
-            heading_error = predicted[2] - fit.x[2]
+            heading_error = predicted[2] - fitted[2]
             angle_error = abs(math.atan2(math.sin(heading_error), math.cos(heading_error)))
-            drifted = np.linalg.norm(predicted[:2] - fit.x[:2]) > 0.003 or angle_error > 0.004
+            drifted = np.linalg.norm(predicted[:2] - fitted[:2]) > 0.003 or angle_error > 0.004
         else:
             drifted = True
         if drifted:
-            self.workcell_from_map = compose(fit.x, inverse(map_base))
+            self.workcell_from_map = compose(fitted, inverse(map_base))
         workcell_base = compose(self.workcell_from_map, map_base)
 
         transform = TransformStamped()
@@ -215,10 +167,13 @@ def main():
                         default=project / 'artifacts/asset_sourcing/layout/slam/slam_workcell.sdf')
     parser.add_argument('--amr', type=Path, default=project / 'mobile_workcell/amr.sdf')
     parser.add_argument('--fixed-map', action='store_true')
+    parser.add_argument('--pose-only', action='store_true', help='Do not publish the fixed reference map')
     parser.add_argument('--initial-pose', type=float, nargs=3, metavar=('X', 'Y', 'YAW'))
     args = parser.parse_args()
+    if args.pose_only and not args.fixed_map:
+        parser.error('--pose-only requires --fixed-map')
     rclpy.init()
-    node = Alignment(ET.parse(args.layout), ET.parse(args.amr), args.fixed_map, args.initial_pose)
+    node = Alignment(ET.parse(args.layout), ET.parse(args.amr), args.fixed_map, args.initial_pose, args.pose_only)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, ExternalShutdownException):

@@ -248,6 +248,7 @@ def main():
     ap.add_argument('--static-layout', action='store_true',
                     help='Plan in the fixed simulation layout while tracking workcell TF and live scan')
     ap.add_argument('--nav2', action='store_true', help='Use Nav2 for transit between station approaches')
+    ap.add_argument('--scan-docking', action='store_true', help='Use local lidar fitting for station docking')
     ap.add_argument('--from-open-space', action='store_true', help='Start Nav2 transit without backing out of A')
     ap.add_argument('--amr', type=Path, default=DEFAULT_AMR)
     ap.add_argument('--config', type=Path, help='Task YAML, defaults to the selected rack dock')
@@ -255,6 +256,8 @@ def main():
     args = ap.parse_args()
     if args.from_open_space and not args.nav2:
         ap.error('--from-open-space requires --nav2')
+    if args.scan_docking and not args.nav2:
+        ap.error('--scan-docking requires --nav2')
     obstacles = boxes(args.sdf)
     amr = parse_sdf(args.amr)
     start = amr_start(amr)
@@ -307,6 +310,9 @@ def main():
     from tf2_ros import Buffer, TransformException, TransformListener
     if args.nav2:
         from nav2_transit import Nav2Transit
+    if args.scan_docking:
+        import numpy as np
+        from scan_match import ScanMatcher, compose as fit_compose, inverse as fit_inverse
 
     transit_stage = 13
 
@@ -336,6 +342,10 @@ def main():
             self.odom_wall = 0
             self.scan = None
             self.scan_wall = None
+            self.matcher = ScanMatcher(args.sdf, laser_pose) if args.scan_docking else None
+            self.local_from_odom = None
+            self.matched_stamp = None
+            self.fit_valid = False
             self.laser_hold = None
             self.laser_speed = 0.0
             self.still_since = None
@@ -391,6 +401,10 @@ def main():
         def advance(self):
             self.command()
             self.stage = transit_stage if self.stage == 0 and self.transit else self.stage + 1
+            if self.stage == transit_stage and self.matcher:
+                self.local_from_odom = None
+                self.matched_stamp = None
+                self.fit_valid = False
             self.still_since = None
             print('stage:', self.names[self.stage] if self.stage < len(self.names) else 'done', flush=True)
 
@@ -398,23 +412,78 @@ def main():
             self.still_since = None
             self.command()
 
+        def local_pose(self, now):
+            """Fit at scan time, then advance that fit using odometry."""
+            scan = self.scan
+            if scan is None or self.scan_wall is None or time.monotonic() - self.scan_wall > 0.5:
+                return None
+            stamp = Time.from_msg(scan.header.stamp)
+            if now - stamp.nanoseconds / 1e9 > 0.5 or stamp.nanoseconds / 1e9 - now > 0.1:
+                return None
+            try:
+                if self.matched_stamp != stamp.nanoseconds:
+                    odom = self.buf.lookup_transform('odom', 'base_link', stamp).transform
+                    odom_pose = np.array([odom.translation.x, odom.translation.y, yaw_from_quaternion(odom.rotation)])
+                    if self.local_from_odom is None:
+                        initial = self.buf.lookup_transform('workcell', 'base_link', stamp).transform
+                        seed = np.array([initial.translation.x, initial.translation.y,
+                                         yaw_from_quaternion(initial.rotation)])
+                    else:
+                        seed = fit_compose(self.local_from_odom, odom_pose)
+                    result = self.matcher.fit(scan, seed)
+                    if result is None and self.local_from_odom is None:
+                        # AMCL can arrive near the station with a biased heading.
+                        # Only retry the initial fit; subsequent fits track odometry.
+                        candidates = []
+                        for yaw_offset in (0.25, -0.25):
+                            candidate = self.matcher.fit(scan, seed + np.array([0., 0., yaw_offset]))
+                            if candidate is not None:
+                                candidates.append(candidate)
+                        if candidates:
+                            result = min(candidates, key=lambda candidate: candidate[2])
+                    self.matched_stamp = stamp.nanoseconds
+                    self.fit_valid = result is not None
+                    if result is None:
+                        return None
+                    if self.local_from_odom is None:
+                        print(f'local scan fit: pose={result[0].tolist()} '
+                              f'match={len(result[1])} median={result[2]:.4f} m', flush=True)
+                    self.local_from_odom = fit_compose(result[0], fit_inverse(odom_pose))
+                if not self.fit_valid:
+                    return None
+                latest = self.buf.lookup_transform('odom', 'base_link', Time())
+                if now - Time.from_msg(latest.header.stamp).nanoseconds / 1e9 > 0.5:
+                    return None
+                t = latest.transform
+                return fit_compose(self.local_from_odom,
+                                   np.array([t.translation.x, t.translation.y, yaw_from_quaternion(t.rotation)]))
+            except TransformException:
+                return None
+
         def tick(self):
             if time.monotonic() - self.started > 360:
                 self.command()
                 raise RuntimeError('navigation timed out')
-            try:
-                t = self.buf.lookup_transform('workcell', 'base_link', Time())
-            except TransformException:
-                self.wait_for_pose()
-                return
-            x = t.transform.translation.x
-            y = t.transform.translation.y
-            yaw = yaw_from_quaternion(t.transform.rotation)
             now = self.get_clock().now().nanoseconds / 1e9
-            stamp = Time.from_msg(t.header.stamp).nanoseconds / 1e9
-            if now - stamp > 0.5:
-                self.wait_for_pose()
-                return
+            if self.matcher and self.stage != transit_stage:
+                local = self.local_pose(now)
+                if local is None:
+                    self.wait_for_pose()
+                    return
+                x, y, yaw = local
+            else:
+                try:
+                    t = self.buf.lookup_transform('workcell', 'base_link', Time())
+                except TransformException:
+                    self.wait_for_pose()
+                    return
+                x = t.transform.translation.x
+                y = t.transform.translation.y
+                yaw = yaw_from_quaternion(t.transform.rotation)
+                stamp = Time.from_msg(t.header.stamp).nanoseconds / 1e9
+                if now - stamp > 0.5:
+                    self.wait_for_pose()
+                    return
             if self.route is None:
                 merged = obstacles
                 if args.static_layout:
@@ -448,6 +517,11 @@ def main():
                 if self.transit.arrived(stage_goal):
                     self.command()
                     if abs(self.odom[0]) < 0.005 and abs(self.odom[1]) < 0.01:
+                        if self.matcher:
+                            local = self.local_pose(now)
+                            if local is None:
+                                return
+                            x, y, yaw = local
                         if not redock_path_clear(obstacles, (x, y, yaw), initial_dock):
                             raise RuntimeError(f'dock approach is blocked from Nav2 stop: {(x, y, yaw)}')
                         self.stage = 9 if args.destination == 'A' else 1
