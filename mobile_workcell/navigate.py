@@ -342,7 +342,7 @@ def main():
             self.odom_wall = 0
             self.scan = None
             self.scan_wall = None
-            self.matcher = ScanMatcher(args.sdf, laser_pose) if args.scan_docking else None
+            self.matcher = ScanMatcher(args.sdf, laser_pose, interior_walls=True) if args.scan_docking else None
             self.local_from_odom = None
             self.matched_stamp = None
             self.fit_valid = False
