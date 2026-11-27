@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-root="${IC_TRAY_SLAM_ROOT:-/tmp/ic-tray-slam-native/root}"
+root="${IC_TRAY_SLAM_ROOT:-$here/../artifacts/native-ros/slam/root}"
 unset AMENT_PREFIX_PATH CMAKE_PREFIX_PATH COLCON_PREFIX_PATH LD_LIBRARY_PATH PYTHONPATH ROS_DISTRO ROS_VERSION ROS_PYTHON_VERSION
 set +u
 source /opt/ros/jazzy/setup.bash
@@ -19,7 +19,7 @@ case "${1:-}" in
   nav2|nav2-python)
     mode="$1"
     shift
-    nav2_root="${IC_TRAY_NAV2_ROOT:-/tmp/ic-tray-nav2-native/root}"
+    nav2_root="${IC_TRAY_NAV2_ROOT:-$here/../artifacts/native-ros/nav2/root}"
     nav2_prefix="$nav2_root/opt/ros/jazzy"
     export AMENT_PREFIX_PATH="$nav2_prefix:$AMENT_PREFIX_PATH"
     export LD_LIBRARY_PATH="$nav2_prefix/lib:$nav2_root/usr/lib/x86_64-linux-gnu:$LD_LIBRARY_PATH"
